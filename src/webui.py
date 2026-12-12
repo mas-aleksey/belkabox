@@ -21,6 +21,7 @@ Telegram, виден в браузере тем же механизмом, чт�
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -624,6 +625,21 @@ async def api_cron_run(req: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def api_hook(req: web.Request) -> web.Response:
+    """Сигнал «есть новое» для задачи с `hook` (`cron.wake`). Тело не читается: данные задача
+    берёт сама, своим ключом, и права отправителя на неё не переходят. Токен — `HOOK_TOKEN`, не
+    вход панели: снаружи сюда пускает только этот путь, без SSO. Нет токена — вход закрыт."""
+    token = os.environ.get("HOOK_TOKEN", "")
+    if not token or not hmac.compare_digest(req.headers.get("Authorization", "").encode(),
+                                            f"Bearer {token}".encode()):
+        raise web.HTTPUnauthorized(text="нужен токен сигнала")
+    job = cron.find(req.match_info["name"])
+    if job is None or not job.hook or job.error:
+        raise web.HTTPNotFound(text="нет задачи с сигналом")
+    note = cron.wake(job, launch) if job.enabled else "задача выключена"
+    return web.json_response({"note": note}, status=202)
+
+
 async def api_cron_toggle(req: web.Request) -> web.Response:
     data = await req.json()
     try:
@@ -672,6 +688,7 @@ def build() -> web.Application:
         web.get("/api/cron", api_cron),
         web.post("/api/cron/run", api_cron_run),
         web.post("/api/cron/toggle", api_cron_toggle),
+        web.post("/hook/{name}", api_hook),
         web.post("/api/login", api_login),
         web.post("/api/login/code", api_login_code),
         web.post("/api/logout", api_logout),

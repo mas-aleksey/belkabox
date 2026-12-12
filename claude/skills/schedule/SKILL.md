@@ -13,7 +13,7 @@ the session, ▶ to run now and ⏻ to toggle.
 
 ## Format
 
-A JSON list. Only `name`, `cron` and `prompt` are required.
+A JSON list. Only `name`, `prompt` and `cron` or `hook` are required.
 
 ```json
 [
@@ -35,6 +35,7 @@ A JSON list. Only `name`, `cron` and `prompt` are required.
 | `mode` | `dontAsk` or `bypassPermissions`. Default: `dontAsk` for a task folder, `bypassPermissions` otherwise |
 | `check` | Shell command run before the job. Empty output — the job is skipped without the model. Output is appended to the prompt. Non-zero exit — an error in history. A failed run keeps the output and hands it to the next run, up to 3 runs, then sends it in the notification as is |
 | `notify` | `true` — the last message of the conversation goes to Telegram with a panel link: to the job's topic in the `TG_NOTIFY_CHAT` group, where any message continues the conversation, or else to the first id of `TG_ALLOWED_USER_ID`. A last message of `-` stays silent |
+| `hook` | Wake the job by a signal `POST /hook/<name>` with `Authorization: Bearer $HOOK_TOKEN`: `true` — any hour, `"8-21"` — only these hours, other signals are dropped. Without `cron` the job runs on signals only. The signal carries no data: `check` finds what is new. Signals within 20 s and during a run merge into one run |
 
 Time is the container's local time (`TZ`). If both day-of-month and weekday are set, either
 one matches, as in cron.

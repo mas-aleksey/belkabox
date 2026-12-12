@@ -377,3 +377,52 @@ def test_notify_topic(monkeypatch):
     sent.clear()
     asyncio.run(app.notify(Bot(), "probe", "строка сводки\n" * 600, "/p/tasks/probe", "sid-3"))
     assert len(sent) > 1 and set(sent) == {("-100", 42)}
+
+
+async def test_hook(schedule, monkeypatch):
+    """Сигнал: токен, только задачи с `hook`, пачка сигналов — один запуск, сигнал во время
+    запуска — один повтор после него, вне часов — тишина. Задача без cron — только сигналы."""
+    monkeypatch.setattr(cron, "HOOK_DELAY", 0.01)
+    monkeypatch.setattr(cron, "_waiting", set())
+    monkeypatch.setattr(cron, "_again", set())
+    monkeypatch.setenv("HOOK_TOKEN", "t")
+    now = datetime.now().hour
+    write(schedule, [{"name": "a", "hook": True, "prompt": "hi"},
+                     {"name": "night", "hook": f"{(now + 1) % 24}", "prompt": "hi"},
+                     {"name": "plain", "cron": "0 9 * * *", "prompt": "hi"},
+                     {"name": "bad", "hook": "25", "prompt": "hi"}])
+    assert cron.find("a").spec is None and not cron.find("a").error
+    assert cron.find("bad").error.startswith("hook")
+    calls, gate = [], asyncio.Event()
+    monkeypatch.setattr(webui, "launch", fake_launch(calls, gate))
+    c = TestClient(TestServer(webui.build()))
+    await c.start_server()
+    try:
+        def hook(name, token="t"):
+            return c.post(f"/hook/{name}", headers={"Authorization": f"Bearer {token}"})
+        assert (await hook("a", "x")).status == 401
+        assert (await hook("plain")).status == 404
+        assert (await hook("bad")).status == 404
+        assert (await (await hook("night")).json())["note"].startswith("вне часов")
+
+        for _ in range(5):
+            assert (await hook("a")).status == 202
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1  # пачка склеилась
+        for _ in range(3):
+            assert (await (await hook("a")).json())["note"] == "идёт запуск, повтор после него"
+        gate.set()
+        await asyncio.gather(*cron._tasks)
+        await asyncio.sleep(0.05)
+        await asyncio.gather(*cron._tasks)
+        assert len(calls) == 2  # три сигнала во время запуска — один повтор
+        assert not cron._again and not cron._waiting
+    finally:
+        await c.close()
+    monkeypatch.delenv("HOOK_TOKEN")
+    c = TestClient(TestServer(webui.build()))
+    await c.start_server()
+    try:
+        assert (await c.post("/hook/a", headers={"Authorization": "Bearer "})).status == 401
+    finally:
+        await c.close()

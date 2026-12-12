@@ -10,7 +10,7 @@
   "tools": ["Skill", "Bash"], "enabled": true}]
 ```
 
-Обязательны `name`, `cron`, `prompt`. Время — локальное время контейнера (`TZ`).
+Обязательны `name`, `prompt` и `cron` или `hook`. Время — локальное время контейнера (`TZ`).
 `tools`: нет ключа — все инструменты, `[]` — ни одного (см. `runner.tool_args`).
 `project` — путь, имя или путь от `/projects`; папка задачи (`tasks/<имя>`) идёт в контейнере.
 `mode` — `dontAsk` или `bypassPermissions` (`runner.MODES`), по умолчанию задаче первое,
@@ -21,6 +21,11 @@
 едет в промпт следующего вместе с новым, не больше `TRIES` раз.
 `notify: true` — последнее сообщение разговора уходит в Telegram со ссылкой, ответ на него
 продолжает разговор. Сообщение «-» или пустое — тишина.
+`hook` — будить задачу сигналом `POST /hook/<name>` (`webui.api_hook`): `true` — в любой час,
+`"8-21"` — только в эти часы, сигнал в другие отбрасывается. Без `cron` задача живёт только
+сигналами. Сигнал без данных: что нового, задача узнаёт сама, в `check`. Сигналы склеиваются:
+первый ставит запуск через `HOOK_DELAY`, следующие до него ничего не добавляют, сигнал во время
+запуска даёт один повтор после него. Ключ повтора (`Idempotency-Key`) поэтому не нужен.
 
 Запуск идёт той же дорогой, что промпт из панели (`webui.launch`), в скоуп
 `web:cron-<name>`: прогон виден в `/api/status`, останавливается тем же «стоп», сессия
@@ -28,7 +33,7 @@
 
 Чего нет сознательно:
 - догона: бот лежал в нужную минуту — запуск пропал;
-- очереди: прошлый запуск задачи ещё идёт — новый пропускается, а не копится;
+- очереди: прошлый запуск задачи ещё идёт — новый по расписанию пропускается, а не копится;
 - результата в Telegram без `notify`: итог читается в сессии.
 
 Битый файл не останавливает расписание: работает последняя исправная версия, ошибка видна
@@ -57,7 +62,7 @@ PANE = "cron-"
 NAME_RE = re.compile(r"[0-9a-zA-Z-]{1,40}\Z")
 FIELDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 KEYS = {"name", "cron", "prompt", "project", "model", "effort", "tools", "enabled",
-        "mode", "check", "notify"}
+        "mode", "check", "notify", "hook"}
 # Дальше этого `next_run` не ищет: `0 0 30 2 *` не наступит никогда, и без предела
 # поиск крутился бы бесконечно.
 HORIZON = timedelta(days=5 * 366)
@@ -153,6 +158,7 @@ class Job:
     mode: str | None = None
     check: str | None = None
     notify: bool = False
+    hook: frozenset | None = None  # часы, когда сигнал будит задачу; None — сигналом не будится
     spec: Spec | None = None
     error: str = ""
 
@@ -179,7 +185,17 @@ def _job(item: object, i: int, seen: set[str]) -> Job:
         seen.add(name)
         if extra := sorted(set(item) - KEYS):
             raise ValueError(f"незнакомые поля: {', '.join(extra)}")
-        job.spec = parse(item.get("cron"))
+        hook = item.get("hook")
+        if hook is True:
+            job.hook = frozenset(range(24))
+        elif isinstance(hook, str):
+            try:
+                job.hook = frozenset(_field(hook, 0, 23))
+            except ValueError:
+                raise ValueError("hook — true или часы, например «8-21»") from None
+        elif hook not in (None, False):
+            raise ValueError("hook — true или часы, например «8-21»")
+        job.spec = parse(item.get("cron")) if item.get("cron") or not job.hook else None
         if not isinstance(item.get("prompt"), str) or not item["prompt"].strip():
             raise ValueError("prompt — непустая строка")
         _opt_str(item, "project")
@@ -370,6 +386,9 @@ async def _fire(job: Job, project: str, launch) -> None:
             rec["end"] = time.time()
             _record(job.name, rec)
         _running.discard(job.name)
+        if job.name in _again:
+            _again.discard(job.name)
+            wake(job, launch)
     note = ""
     if held and (not rec.get("error") or held["tries"] >= TRIES):
         store.put(_held_key(job.name), None)
@@ -394,6 +413,34 @@ async def _notify(name: str, rec: dict, project: str, note: str = "") -> None:
         await NOTIFY(name, text, project, sid)
     except Exception:
         log.exception("расписание: notify %s не ушёл", name)
+
+
+# Склейка сигналов: первый ставит запуск через `HOOK_DELAY` — письма приходят пачкой, и пять
+# писем подряд дают один запуск. Задержка же и потолок: следующие сигналы её не двигают.
+HOOK_DELAY = 20.0
+_waiting: set[str] = set()  # запуск по сигналу назначен, но ещё не начат
+_again: set[str] = set()    # сигнал пришёл во время запуска — после него ещё один
+
+
+def wake(job: Job, launch) -> str:
+    """Сигнал для задачи с `hook`. Ответ — что с ним стало, для того, кто будил."""
+    if datetime.now().hour not in job.hook:
+        return "вне часов сигнала, подберёт расписание"
+    if job.name in _running:
+        _again.add(job.name)
+        return "идёт запуск, повтор после него"
+    if job.name not in _waiting:
+        _waiting.add(job.name)
+        asyncio.get_running_loop().call_later(HOOK_DELAY, _woken, job.name, launch)
+    return "запуск назначен"
+
+
+def _woken(name: str, launch) -> None:
+    _waiting.discard(name)
+    job = find(name)  # файл могли поправить, пока ждали
+    if job and job.hook and job.enabled and not job.error:
+        why = start(job, launch)
+        log.info("сигнал: %s — %s", name, why or "запущена")
 
 
 def tick(now: datetime, launch) -> None:
@@ -432,6 +479,7 @@ def listing() -> dict:
                      "project": j.project, "model": j.model, "effort": j.effort,
                      "tools": j.tools, "enabled": j.enabled, "error": j.error,
                      "mode": j.mode, "check": j.check, "notify": j.notify,
+                     "hook": sorted(j.hook) if j.hook else None,
                      "next": nxt.timestamp() if nxt else None,
                      "last": last(j.name), "running": j.name in _running})
     return {"path": str(SCHEDULE), "exists": SCHEDULE.exists(), "error": error,
