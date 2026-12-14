@@ -420,6 +420,7 @@ def test_box(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "TASKS_HOST_DIR", "/host/tasks")
     monkeypatch.setattr(runner, "TASKS_HOST_TRANSCRIPTS", "/host/claude/projects")
     monkeypatch.setattr(runner, "TASKS_DOCKER_ARGS", "--network tasks_net --dns 1.1.1.1")
+    monkeypatch.setattr(runner, "TASKS_DOCKER", ["docker"])  # не из окружения, где идут тесты
     monkeypatch.setenv("TASKS_ANTHROPIC_API_KEY", "secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "bot-own")
     cwd = str(tmp_path / "parcels")
@@ -436,6 +437,10 @@ def test_box(tmp_path, monkeypatch):
                                                            runner.TASKS_IMAGE]
     assert name.startswith("task-parcels-") and argv[argv.index("--name") + 1] == name
     assert runner.box(cwd, "dontAsk", "sh", "parcels-dhl")[1].startswith("task-parcels-dhl-")
+    monkeypatch.setattr(runner, "TASKS_DOCKER", ["docker", "-H", "unix:///run/dind/docker.sock"])
+    assert runner.box(cwd, "dontAsk", "claude")[0][:4] == ["docker", "-H",
+                                                           "unix:///run/dind/docker.sock", "run"]
+    monkeypatch.setattr(runner, "TASKS_DOCKER", ["docker"])
     vols = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
     assert vols == [f"/host/tasks/parcels:{cwd}:ro",
                     f"/host/tasks/parcels/state:{cwd}/state",

@@ -57,6 +57,9 @@ TASKS_HOST_TRANSCRIPTS = os.environ.get("TASKS_HOST_TRANSCRIPTS", "")
 TASKS_IMAGE = os.environ.get("TASKS_IMAGE", "claude-bot:latest")
 # Сеть, DNS и прочее хостовое — строкой из compose инстанса: продукт про сети хоста не знает.
 TASKS_DOCKER_ARGS = os.environ.get("TASKS_DOCKER_ARGS", "")
+# Демон задач, если он не тот, что у бота: у бота хостовой сокет для администрирования, а
+# задачи идут в своём dind. Пусто — демон бота, DOCKER_HOST.
+TASKS_DOCKER = ["docker", "-H", h] if (h := os.environ.get("TASKS_DOCKER_HOST")) else ["docker"]
 
 # Форма имени из списка инструментов: `Bash`, `WebFetch`, `mcp__playwright`. Значения идут
 # в argv без шелла, так что это гигиена, а не защита: незнакомое имя CLI просто не найдёт.
@@ -122,7 +125,7 @@ def box(cwd: str, mode: str, entry: str, job: str = "") -> tuple[list[str], str]
     # Точка монтирования `state/` внутри папки `:ro` создаётся заранее: в read-only её
     # уже не создать.
     os.makedirs(f"{cwd}/state", exist_ok=True)
-    argv = ["docker", "run", "--rm", "-i", "--init", "--name", name,
+    argv = [*TASKS_DOCKER, "run", "--rm", "-i", "--init", "--name", name,
             *shlex.split(TASKS_DOCKER_ARGS),
             "-v", f"{host}:{cwd}" + ("" if mode in ("bypassPermissions", EDIT) else ":ro"),
             "-v", f"{host}/state:{cwd}/state",
@@ -151,7 +154,7 @@ async def _rm(name: str) -> None:
     """Снести контейнер задачи. SIGKILL убивает клиент `docker run`, а не контейнер:
     без этого тот пережил бы и «стоп», и бота."""
     proc = await asyncio.create_subprocess_exec(
-        "docker", "rm", "-f", name,
+        *TASKS_DOCKER, "rm", "-f", name,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     await proc.wait()
 

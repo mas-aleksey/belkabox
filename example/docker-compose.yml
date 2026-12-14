@@ -23,7 +23,7 @@ services:
     container_name: claude-example-bot
     depends_on: [example-dind]
     # A shared network namespace with dind: ports published by sandbox containers show up
-    # on the bot's localhost, while 2375 never reaches the compose network. The price: the
+    # on the bot's localhost. The price: the
     # bot has no name of its own in DNS (nothing ever connects to it), and restarting dind
     # tears down the netns — the bot has to be restarted after it. The sshd port is
     # published on dind rather than here, because the bot has no network stack of its own.
@@ -74,8 +74,21 @@ services:
         aliases: [claude-example]
     privileged: true                            # unavoidable for DinD
     environment:
-      DOCKER_TLS_CERTDIR: ""                    # TLS off — 2375 never leaves the netns
-    command: ["--host=tcp://0.0.0.0:2375"]
+      DOCKER_TLS_CERTDIR: ""                    # TLS off: the API listens on 127.0.0.1 only
+    # The web panel (9317) and terminal (7681) have no password, and the netns is shared
+    # with sandbox containers and VPN tunnels: without this they reach both over docker0
+    # and tun0. Only lo and eth0 (the network with the reverse proxy) get through.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        iptables -A INPUT -p tcp -m multiport --dports 7681,9317 -i lo -j ACCEPT &&
+        iptables -A INPUT -p tcp -m multiport --dports 7681,9317 ! -i eth0 -j DROP &&
+        exec dockerd-entrypoint.sh "$$@"
+      - --
+    # Docker API on 127.0.0.1 only: the bot reaches it through the shared netns. The command
+    # starts with `dockerd`, otherwise the image prepends --host=tcp://0.0.0.0:2375 itself.
+    command: ["dockerd", "--host=unix:///var/run/docker.sock", "--host=tcp://127.0.0.1:2375", "--tls=false"]
     # sshd listens inside the bot container, but the netns is shared — the port has to be
     # published here. 127.0.0.1: reachable from outside only via `ssh -J user@<server>`,
     # never exposed on the LAN. One port per sandbox, so bump it for the next one.
