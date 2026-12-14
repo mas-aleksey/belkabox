@@ -42,7 +42,7 @@ import store
 import transcript
 from page import PAGE
 
-log = logging.getLogger("claude_bot.webui")
+log = logging.getLogger("belkabox.webui")
 
 
 # id панели генерит браузер, а он становится ключом в `runner._runs` и попадает в логи.

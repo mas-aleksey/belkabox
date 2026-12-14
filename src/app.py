@@ -35,7 +35,7 @@ import transcript
 import webui
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("claude_bot")
+log = logging.getLogger("belkabox")
 
 TOKEN = os.environ["TG_BOT_TOKEN"]
 # Первый в списке — владелец: ему уведомления задач. Остальные, например бот автоматизации, только пишут.

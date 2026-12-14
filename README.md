@@ -1,4 +1,4 @@
-# claude-bot
+# BelkaBox
 
 Claude Code in a Telegram chat, one container per project. Run it on a home server,
 message it from a phone, and it works in that project's repositories — same sessions,
@@ -163,7 +163,7 @@ kubectl, ip, ping and dig, plus a shared headless Chromium that claude drives th
 The panel shows it live in the bottom drawer, next to the terminal: a human logs in or
 passes 2FA there, and claude carries on in the same session.
 Anything beyond that goes into a `Dockerfile` of its own, layered
-`FROM claude-bot:latest`. Answer these while writing the compose file above, not after
+`FROM belkabox:latest`. Answer these while writing the compose file above, not after
 the first command fails inside the container:
 
 | Question | Where the answer lands |

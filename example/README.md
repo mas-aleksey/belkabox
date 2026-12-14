@@ -30,10 +30,10 @@ The base image has to be built first — see the repository README.
 | | |
 | --- | --- |
 | `docker-compose.yml` | the bot, its dind sidecar and a commented-out VPN sidecar, with the reasoning in comments |
-| `Dockerfile` | a layer over `claude-bot:latest`; a commented-out example of adding a CLI |
+| `Dockerfile` | a layer over `belkabox:latest`; a commented-out example of adding a CLI |
 | `.env.example` | every variable the compose file reads |
 | `skills/` | this project's own skills, mounted as `20-project` |
 
-`USER_DATA` and `CLAUDE_BOT` are absolute paths, so this directory can live anywhere —
+`USER_DATA` and `BELKABOX` are absolute paths, so this directory can live anywhere —
 next to the project, in an infrastructure repository, wherever the rest of that machine's
 configuration is kept.

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-log = logging.getLogger("claude_bot.files")
+log = logging.getLogger("belkabox.files")
 
 # Каталог для файлов из браузера — тот же, что у файлов из Telegram: бот кладёт их
 # сюда же и подставляет путь в промпт. Значение читают и app.py, и этот модуль, поэтому

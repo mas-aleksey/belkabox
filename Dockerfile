@@ -157,7 +157,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # младший питон. При bind-маунте такого не было, /src в рантайме оставался пустым.
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-editable --no-dev --frozen --reinstall-package claude-bot \
+    uv sync --no-editable --no-dev --frozen --reinstall-package belkabox \
  && cd / && rm -rf /src && mkdir /src
 
 # UV_PROJECT_ENVIRONMENT has to be /usr/local for the two lines above and nothing else: the

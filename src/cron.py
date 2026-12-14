@@ -54,7 +54,7 @@ import runner
 import sessions
 import store
 
-log = logging.getLogger("claude_bot.cron")
+log = logging.getLogger("belkabox.cron")
 
 SCHEDULE = Path("/data/schedule.json")
 # Префикс панели: скоуп прогона `web:cron-<name>`, и `webui.PANE_RE` его пропускает.

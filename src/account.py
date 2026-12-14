@@ -18,7 +18,7 @@ import aiohttp
 
 import store
 
-log = logging.getLogger("claude_bot.account")
+log = logging.getLogger("belkabox.account")
 
 CREDS = "/root/.claude/.credentials.json"
 # Ключ API, введённый в панели, — в `env` пользовательских настроек claude. Файл на томе

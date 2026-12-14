@@ -24,7 +24,7 @@ import re
 import aiohttp
 from aiohttp import web
 
-log = logging.getLogger("claude_bot.browser")
+log = logging.getLogger("belkabox.browser")
 
 CDP = "http://127.0.0.1:9222"
 # id вкладки у Chromium — 32 hex. Попадает в адрес CDP, поэтому проверяется.

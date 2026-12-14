@@ -20,7 +20,7 @@ import sessions
 import store
 from render import strip_ansi
 
-log = logging.getLogger("claude_bot.runner")
+log = logging.getLogger("belkabox.runner")
 
 # --settings: путь, а не содержимое — файл лежит в образе и читается claude на каждом
 # запуске. Он выбирает output style, то есть правит СИСТЕМНЫЙ промпт; CLAUDE.md инстанса
@@ -54,7 +54,7 @@ RIGHTS = {
 # `-v` резолвит демон, а не этот контейнер, и вывести их сам бот не может.
 TASKS_HOST_DIR = os.environ.get("TASKS_HOST_DIR", "")
 TASKS_HOST_TRANSCRIPTS = os.environ.get("TASKS_HOST_TRANSCRIPTS", "")
-TASKS_IMAGE = os.environ.get("TASKS_IMAGE", "claude-bot:latest")
+TASKS_IMAGE = os.environ.get("TASKS_IMAGE", "belkabox:latest")
 # Сеть, DNS и прочее хостовое — строкой из compose инстанса: продукт про сети хоста не знает.
 TASKS_DOCKER_ARGS = os.environ.get("TASKS_DOCKER_ARGS", "")
 # Демон задач, если он не тот, что у бота: у бота хостовой сокет для администрирования, а

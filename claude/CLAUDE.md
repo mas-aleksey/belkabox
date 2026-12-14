@@ -13,7 +13,7 @@ You are root, but the files on the host belong to the user. When you create one 
 
 A restart wipes everything outside the volumes: `apt install` and edits under
 `/usr/local` will not survive one. Anything permanent belongs in the `Dockerfile` of
-the claude-bot image.
+the belkabox image.
 
 
 ## Work

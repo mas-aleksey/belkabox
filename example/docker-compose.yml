@@ -8,7 +8,7 @@ name: claude-example
 # the same working tree, the same daemon and the same claude session folder the bot uses.
 # A session started in the IDE continues in Telegram and back.
 #
-# Copy this directory per project. Variables live in ./.env — USER_DATA and CLAUDE_BOT are
+# Copy this directory per project. Variables live in ./.env — USER_DATA and BELKABOX are
 # absolute paths on purpose, so the file can be moved without rewriting them.
 #
 # Service names carry the project prefix. If you pull several of these into one root
@@ -50,17 +50,17 @@ services:
       - ${USER_DATA}/projects:/projects         # work repositories; same path as in dind
       - ${USER_DATA}/data:/data                 # bot.db, audit.log — state next to the credentials
       # Skills: claude-code reads only /root/.claude/skills, and there are two sources here —
-      # claude-bot's base set and this project's. Both are mounted in, and entrypoint links
+      # belkabox's base set and this project's. Both are mounted in, and entrypoint links
       # them one by one (mounting a folder over a folder would hide all but the last). The
       # numeric prefix sets priority: 20-project overrides 10-base.
       # rw, not ro: claude edits and creates skills itself from inside — this is a working
       # tool, not a config. Edits land straight in the repository on the host, and go into
       # git as an ordinary commit.
-      - ${CLAUDE_BOT}/claude/skills:/opt/skills/10-base
+      - ${BELKABOX}/claude/skills:/opt/skills/10-base
       - ./skills:/opt/skills/20-project
       # CLAUDE.md — the sandbox environment, nothing else. The answer style is an output
       # style baked into the image and selected by --settings, so it is not mounted here.
-      - ${CLAUDE_BOT}/claude/CLAUDE.md:/root/.claude/CLAUDE.md:ro
+      - ${BELKABOX}/claude/CLAUDE.md:/root/.claude/CLAUDE.md:ro
     restart: unless-stopped
 
   example-dind:
