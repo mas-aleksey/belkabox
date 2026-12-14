@@ -423,6 +423,7 @@ def test_box(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "TASKS_DOCKER", ["docker"])  # не из окружения, где идут тесты
     monkeypatch.setenv("TASKS_ANTHROPIC_API_KEY", "secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "bot-own")
+    monkeypatch.delenv("TASKS_ANTHROPIC_BASE_URL", raising=False)
     cwd = str(tmp_path / "parcels")
     (tmp_path / "parcels").mkdir()
     (tmp_path / "bin").mkdir()
@@ -433,6 +434,12 @@ def test_box(tmp_path, monkeypatch):
 
     argv, name = runner.box(cwd, "dontAsk", "claude")
     slug = sessions.slug(cwd)
+    assert "--add-host" not in argv
+    monkeypatch.setenv("TASKS_ANTHROPIC_BASE_URL", "https://pool.example:8443")
+    monkeypatch.setattr(runner.socket, "gethostbyname", lambda h: "172.30.13.3")
+    assert runner.pin_model_host() == ["--add-host", "pool.example:172.30.13.3"]
+    assert "pool.example:172.30.13.3" in runner.box(cwd, "dontAsk", "claude")[0]
+    monkeypatch.delenv("TASKS_ANTHROPIC_BASE_URL")
     assert argv[:2] == ["docker", "run"] and argv[-3:] == ["--entrypoint", "claude",
                                                            runner.TASKS_IMAGE]
     assert name.startswith("task-parcels-") and argv[argv.index("--name") + 1] == name

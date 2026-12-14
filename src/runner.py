@@ -10,10 +10,12 @@ import pty
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import account
 import sessions
@@ -110,6 +112,19 @@ def task_env() -> dict[str, str]:
             if k.startswith("TASKS_ANTHROPIC_")}
 
 
+def pin_model_host() -> list[str]:
+    """`--add-host` для адреса модели, как его видит бот. Задача в сети dind по умолчанию,
+    а DNS докера оттуда не виден: имя вроде `pool.<домен>` — алиас в сети песочницы, и
+    публичный резолв увёл бы задачу на закрытый адрес. Не резолвится — задача берёт свой DNS."""
+    host = urlsplit(os.environ.get("TASKS_ANTHROPIC_BASE_URL", "")).hostname
+    if not host:
+        return []
+    try:
+        return ["--add-host", f"{host}:{socket.gethostbyname(host)}"]
+    except OSError:
+        return []
+
+
 def box(cwd: str, mode: str, entry: str, job: str = "") -> tuple[list[str], str]:
     """Префикс `docker run` задачи с папкой `cwd` и имя контейнера.
 
@@ -126,7 +141,7 @@ def box(cwd: str, mode: str, entry: str, job: str = "") -> tuple[list[str], str]
     # уже не создать.
     os.makedirs(f"{cwd}/state", exist_ok=True)
     argv = [*TASKS_DOCKER, "run", "--rm", "-i", "--init", "--name", name,
-            *shlex.split(TASKS_DOCKER_ARGS),
+            *shlex.split(TASKS_DOCKER_ARGS), *pin_model_host(),
             "-v", f"{host}:{cwd}" + ("" if mode in ("bypassPermissions", EDIT) else ":ro"),
             "-v", f"{host}/state:{cwd}/state",
             "-v", f"{TASKS_HOST_DIR}/bin:/opt/tasks/bin:ro",
