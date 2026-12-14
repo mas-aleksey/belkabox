@@ -50,6 +50,95 @@ one matches, as in cron.
   its next minute comes is skipped too, not queued.
 - The result lives in the session only. Nothing is sent anywhere unless the prompt does it.
 
+## Task folders
+
+A job that reads untrusted text (mail, chats, web pages) belongs in a task folder, not in
+the bot. Each run of a task is a one-off container: a tricked model there reaches the
+task's own keys, not the sandbox, its repositories or the other tasks.
+
+The folder is `$TASKS_DIR/<name>` (usually `/projects/tasks/<name>`), and the row points
+at it: `"project": "tasks/<name>"`. The name is lowercase Latin, digits, `-` and `_`, up to
+40 chars, `[a-z0-9][a-z0-9_-]{0,39}`. Anything else, or `bin`, runs in the bot as a plain
+project. `TASKS_DIR` empty — this sandbox has no tasks; ask the human.
+
+```
+tasks/
+  .gitignore              .env and state/
+  bin/                    scripts shared by all tasks, mounted read-only at /opt/tasks/bin
+  <name>/
+    CLAUDE.md             what to do, what is allowed without the human, when to ask
+    .claude/settings.json dontAsk and the allow list
+    check.py              the check, if the job has one
+    .env                  this task's keys only, not in git
+    state/                the only writable place: cursors, seen ids, notes; not in git
+```
+
+What the container has:
+
+- its own folder read-only, `state/` writable, `bin/` read-only;
+- its own transcripts, so the panel shows its runs and a reply continues the conversation;
+- environment: only the model key of the sandbox and the variables of the folder's `.env`;
+- no global `CLAUDE.md`, no skills, no `/data`, no repositories, no other task;
+- the network of the sandbox's docker daemon. A VPN of the sandbox is not there.
+
+`check` runs in the same container with the same keys, as `sh -c`, from the folder.
+
+### `.claude/settings.json`
+
+Passed with `--settings`, `dontAsk`: anything not allowed is refused, nobody is asked.
+Absolute paths start with `//`.
+
+```json
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(//projects/tasks/<name>/**)",
+      "Edit(//projects/tasks/<name>/state/**)",
+      "Write(//projects/tasks/<name>/state/**)",
+      "Bash(python3 check.py send:*)"
+    ],
+    "deny": ["Read(//projects/tasks/<name>/.env)"]
+  }
+}
+```
+
+- Never plain `Bash`: it runs any code, and the rules stop holding. Allow exact commands
+  of the task's own scripts.
+- A script takes no free path or URL. Allowing such a script allows everything it can
+  reach.
+- `WebFetch` and a browser can send data anywhere. A task that sees private data gets
+  none, or `WebFetch(domain:…)` for named sites.
+- Of the three — reads untrusted text, sees private data, acts outside — a task gets two.
+  When it needs all three, the key takes the third away: a mail key that only drafts.
+
+### Modes
+
+| Where the run starts | Mode | Folder |
+| --- | --- | --- |
+| Schedule, hook, a reply in the job's topic | `dontAsk` | read-only, `state/` writable |
+| A message in the panel | `edit`: rules of the folder plus `*.md` in its root | writable |
+| Row with `"mode": "bypassPermissions"` | learning, everything allowed | writable |
+
+The model is told its rights in the system prompt. A refusal it cannot get around ends
+the run with a question to the human, not a guess.
+
+### Creating a task
+
+1. Folder, `CLAUDE.md`, `.claude/settings.json` as above, empty `state/`. If `tasks/` is
+   in git, `.env` and `state/` go to its `.gitignore`.
+2. Keys into the folder's `.env`, the narrowest the service gives. Never a copy of the
+   bot's own keys.
+3. The row with `"project": "tasks/<name>"`. No `mode`: `dontAsk` is the default.
+4. Files created from here are root's: `chown` them to the owner of `tasks/`.
+5. Run the check once by hand from the folder:
+   `set -a; . ./.env; set +a; python3 check.py`. The bot's network is wider than the
+   container's: a source behind the sandbox VPN works here and fails in the task.
+6. The first real run (▶ in the panel) only when the human asks. A refusal shows in the
+   conversation; add the missing rule.
+
+The `new-job` skill builds the whole job — check, prompt, approval — on top of this.
+
 ## Check after editing
 
 The bot validates the file the same way the tab does. A broken file keeps the previous
