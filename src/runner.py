@@ -117,7 +117,10 @@ def pin_hosts() -> list[str]:
     """`--add-host` для адреса модели и имён из `TASKS_PIN_HOSTS`, как их видит бот. Задача в
     сети dind по умолчанию, а DNS докера оттуда не виден: имя вроде `pool.<домен>` — алиас в
     сети песочницы, и публичный резолв увёл бы задачу на закрытый адрес. Не резолвится —
-    задача берёт свой DNS."""
+    задача берёт свой DNS. С `--network host` задача в сети самого dind и видит его DNS с
+    алиасами: адрес глазами бота там чужой (у ассистента бот и dind в разных сетях), не пиним."""
+    if "host" in shlex.split(TASKS_DOCKER_ARGS.replace("=", " ")):
+        return []
     model = urlsplit(os.environ.get("TASKS_ANTHROPIC_BASE_URL", "")).hostname
     args = []
     for host in filter(None, [model, *os.environ.get("TASKS_PIN_HOSTS", "").split()]):

@@ -444,6 +444,9 @@ def test_box(tmp_path, monkeypatch):
                         if h != "bad.example" else (_ for _ in ()).throw(OSError()))
     assert runner.pin_hosts() == ["--add-host", "pool.example:172.30.13.3",
                                   "--add-host", "tg.example:172.30.13.4"]
+    monkeypatch.setattr(runner, "TASKS_DOCKER_ARGS", "--network host")
+    assert runner.pin_hosts() == []
+    monkeypatch.setattr(runner, "TASKS_DOCKER_ARGS", "")
     monkeypatch.delenv("TASKS_PIN_HOSTS")
     assert "pool.example:172.30.13.3" in runner.box(cwd, "dontAsk", "claude")[0]
     monkeypatch.delenv("TASKS_ANTHROPIC_BASE_URL")
