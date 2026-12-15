@@ -31,6 +31,7 @@ A JSON list. Only `name`, `prompt` and `cron` or `hook` are required.
 | `project` | Working directory: a path, a project name, or a path under `/projects` like `tasks/<name>`. A task folder (`TASKS_DIR/<name>`) runs in a one-off container with its own `.claude/settings.json`. Default — the first project |
 | `model`, `effort` | As in the panel. Default — the CLI's own |
 | `tools` | Omitted — everything, as usual. `[]` — no tools at all. A list — only those. Any `mcp__…` name keeps all MCP servers |
+| `deny` | Rules denied in the scheduled run only, e.g. `["Bash(python3 check.py send:*)"]`. They beat the folder's allow list. A reply in the topic continues without them |
 | `enabled` | `false` pauses the job without deleting it |
 | `mode` | `dontAsk` or `bypassPermissions`. Default: `dontAsk` for a task folder, `bypassPermissions` otherwise |
 | `check` | Shell command run before the job. Empty output — the job is skipped without the model. Output is appended to the prompt. Non-zero exit — an error in history. A failed run keeps the output and hands it to the next run, up to 3 runs, then sends it in the notification as is |
@@ -87,7 +88,8 @@ card drop #12 [why]
 - A task-folder job runs `card` through `Bash`: the row's `tools` include `"Bash"` and
   the folder's allow list has `Bash(card:*)`. A job that keeps `tools: []` because its
   folder allows a send command gives cards from `check` instead: `CARD_DIR` is set there
-  too.
+  too. Or the row gets `"tools": ["Bash"]` and `deny` with the send command: the run gives
+  cards itself, and sends only after «да».
 - The bot applies the actions after `check` and after the run. A new card has no number
   until then: tie two new cards together with `--key` and `--after`. A refused action
   comes back in the next run's prompt.

@@ -135,13 +135,14 @@ def test_bad_entry_disables_only_itself(schedule):
         {"name": "f", **ok, "prompt": "  "},
         {"name": "g", **ok, "effort": "huge"},
         {"name": "h", **ok, "enabled": "no"},
+        {"name": "i", **ok, "deny": "Bash"},
         "строка",
     ])
     jobs, err = cron.load()
     assert err is None
     assert [(j.name, bool(j.error)) for j in jobs] == [
         ("ok", False), ("ok", True), ("#3", True), ("c", True), ("d", True), ("e", True),
-        ("f", True), ("g", True), ("h", True), ("#10", True)]
+        ("f", True), ("g", True), ("h", True), ("i", True), ("#11", True)]
     assert jobs[0].tools == [] and jobs[0].model == "sonnet"
     assert "tool" in jobs[4].error
 
@@ -161,9 +162,10 @@ def test_toggle(schedule):
 
 
 def fake_launch(calls, gate):
-    def launch(pane, prompt, project, session_id, model, effort, tools, mode=None, job=""):
+    def launch(pane, prompt, project, session_id, model, effort, tools, mode=None, job="",
+               deny=None):
         calls.append({"pane": pane, "prompt": prompt, "project": project, "tools": tools,
-                      "job": job})
+                      "job": job, **({"deny": deny} if deny else {})})
         got = asyncio.get_running_loop().create_future()
         got.set_result("sid-1")
 
@@ -195,6 +197,19 @@ async def test_start_once_and_history(schedule, tmp_path):
     await asyncio.gather(*cron._tasks)
 
 
+async def test_deny_reaches_launch_and_cli(schedule):
+    """Запрет только планового запуска: строка расписания → `launch` → `--disallowedTools`."""
+    rule = "Bash(python3 x.py send:*)"
+    write(schedule, [{"name": "a", "cron": "* * * * *", "prompt": "hi", "deny": [rule]}])
+    calls, gate = [], asyncio.Event()
+    gate.set()
+    assert cron.start(cron.find("a"), fake_launch(calls, gate)) == ""
+    await asyncio.gather(*cron._tasks)
+    assert calls[0]["deny"] == [rule]
+    import inspect
+    assert 'argv += ["--disallowedTools", *deny]' in inspect.getsource(runner.run)
+
+
 async def test_tick_skips_disabled_and_broken(schedule):
     write(schedule, [{"name": "on", "cron": "0 9 * * *", "prompt": "hi"},
                      {"name": "off", "cron": "0 9 * * *", "prompt": "hi", "enabled": False},
@@ -215,7 +230,7 @@ async def test_unknown_project_is_recorded(schedule):
 
 async def test_api(schedule, monkeypatch):
     async def fake_run(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-                       tools=None, mode=None, job=""):
+                       tools=None, mode=None, job="", deny=None):
         assert scope == "web:cron-a" and tools == [] and session_id is None
         yield {"type": "system", "subtype": "init",
                "session_id": "11111111-2222-3333-4444-555555555555"}

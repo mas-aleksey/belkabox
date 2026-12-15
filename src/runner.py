@@ -508,11 +508,13 @@ async def run(
     tools: list[str] | None = None,
     mode: str | None = None,
     job: str = "",
+    deny: list[str] | None = None,
 ) -> AsyncIterator[dict]:
     """Событие за событием из `--output-format stream-json`.
 
     Служебные события бота отдаются с типом `_bot` — так вызывающему не нужен
     второй канал под ошибки и код возврата. `tools` — см. `tool_args`, `mode` — `MODES`.
+    `deny` — правила `--disallowedTools`, сильнее разрешений из настроек.
     """
     trust(cwd)
     name = None
@@ -548,6 +550,8 @@ async def run(
     # закрытый, и проверяет его `EFFORTS` на входе.
     if effort:
         argv += ["--effort", effort]
+    if deny:
+        argv += ["--disallowedTools", *deny]
 
     proc = await asyncio.create_subprocess_exec(
         *argv,

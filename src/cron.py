@@ -12,6 +12,9 @@
 
 Обязательны `name`, `prompt` и `cron` или `hook`. Время — локальное время контейнера (`TZ`).
 `tools`: нет ключа — все инструменты, `[]` — ни одного (см. `runner.tool_args`).
+`deny` — правила запрета только планового запуска, например `["Bash(python3 x.py send:*)"]`:
+ответ человека в топике продолжает разговор уже без них. Так задача ставит карточку сама, а
+отправку из того же списка разрешений делает только после «да».
 `project` — путь, имя или путь от `/projects`; папка задачи (`tasks/<имя>`) идёт в контейнере.
 `mode` — `dontAsk` или `bypassPermissions` (`runner.MODES`), по умолчанию задаче первое,
 остальным второе.
@@ -66,7 +69,7 @@ PANE = "cron-"
 NAME_RE = re.compile(r"[0-9a-zA-Z-]{1,40}\Z")
 FIELDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 KEYS = {"name", "cron", "prompt", "project", "model", "effort", "tools", "enabled",
-        "mode", "check", "notify", "hook", "cards"}
+        "mode", "check", "notify", "hook", "cards", "deny"}
 # Дальше этого `next_run` не ищет: `0 0 30 2 *` не наступит никогда, и без предела
 # поиск крутился бы бесконечно.
 HORIZON = timedelta(days=5 * 366)
@@ -158,6 +161,7 @@ class Job:
     model: str | None = None
     effort: str | None = None
     tools: list[str] | None = None
+    deny: list[str] = dataclasses.field(default_factory=list)
     enabled: bool = True
     mode: str | None = None
     check: str | None = None
@@ -211,6 +215,10 @@ def _job(item: object, i: int, seen: set[str]) -> Job:
         if job.effort and job.effort not in runner.EFFORTS:
             raise ValueError(f"effort — одно из: {', '.join(runner.EFFORTS)}")
         job.tools = runner.check_tools(item.get("tools"))
+        job.deny = item.get("deny", [])
+        if not isinstance(job.deny, list) or not all(isinstance(r, str) and r.strip()
+                                                     for r in job.deny):
+            raise ValueError("deny — список правил, например [\"Bash(python3 x.py send:*)\"]")
         job.enabled = item.get("enabled", True)
         if not isinstance(job.enabled, bool):
             raise ValueError("enabled — true или false")
@@ -417,7 +425,8 @@ async def _fire(job: Job, project: str, launch) -> None:
             prompt += "\n\n" + out
         _record(job.name, rec)
         task, got, _ = launch(PANE + job.name, prompt, project, None,
-                              job.model, job.effort, job.tools, mode=job.mode, job=job.name)
+                              job.model, job.effort, job.tools, mode=job.mode, job=job.name,
+                              deny=job.deny)
         # Сессию пишем, как только она известна: вкладка даёт ссылку и на идущий прогон.
         if sid := await asyncio.shield(got):
             rec["session"] = sid
