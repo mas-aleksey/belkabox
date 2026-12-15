@@ -35,6 +35,7 @@ def schedule(tmp_path, monkeypatch):
     monkeypatch.setattr(cron, "SCHEDULE", tmp_path / "schedule.json")
     monkeypatch.setattr(cron, "_cache", {"stamp": None, "jobs": [], "error": None})
     monkeypatch.setattr(cron, "_running", set())
+    monkeypatch.setattr(cron, "_keys", {})
     yield tmp_path / "schedule.json"
     for d in (runner._queues, runner._last, runner._runs):
         d.clear()
@@ -490,3 +491,68 @@ def test_poke_pool_wakes_as_many_free_as_ready(schedule, monkeypatch):
     board.take("w0", "q")  # w0 занят, в очереди осталась одна
     cron.poke({"q"})
     assert woken == ["w1"]
+
+
+async def test_each_runs_a_session_per_key(schedule, tmp_path, monkeypatch):
+    """`each`: прогон на ключ, не больше `each` сразу, лишний ключ ждёт места. Идущие ключи
+    check видит в `EACH_BUSY`, следующий текст ключа продолжает его сессию без промпта задачи.
+    Из очереди задача берёт до `each` карточек."""
+    write(schedule, [{"name": "t", "cron": "* * * * *", "prompt": "hi", "check": "x", "each": 2,
+                      "cards": {"pool": "q"}},
+                     {"name": "bad", "cron": "* * * * *", "prompt": "hi", "each": 2}])
+    assert cron.find("t").each == 2 and "each" in cron.find("bad").error
+    for i in range(3):
+        board.act({"op": "add", "to": "q", "title": f"k{i}"}, ["q"])
+    out, seen = {"text": ""}, []
+
+    async def fake_check(cmd, cwd, job=""):
+        seen.append(cmd.split(";")[0])
+        return 0, out["text"]
+    monkeypatch.setattr(runner, "check", fake_check)
+    monkeypatch.setattr(sessions, "TRANSCRIPTS", tmp_path / "t")
+    talk = tmp_path / "t" / sessions.slug(str(tmp_path / "proj"))
+    talk.mkdir(parents=True)
+    gates, calls = {}, []
+
+    def launch(pane, prompt, project, sid, *args, **kw):
+        calls.append((pane, prompt, sid))
+        got = asyncio.get_running_loop().create_future()
+        got.set_result(sid or f"s-{pane}")
+        (talk / f"{got.result()}.jsonl").touch()
+        gates[pane] = asyncio.Event()
+
+        async def run():
+            await gates[pane].wait()
+            return ""
+        return asyncio.create_task(run()), got, 0
+
+    job = cron.find("t")
+    line = lambda k, t: json.dumps({"key": k, "text": t})  # noqa: E731
+    out["text"] = "\n".join([line("A", "a1"), line("B", "b1"), line("C", "c1")])
+    assert cron.start(job, launch) == ""
+    await asyncio.sleep(0.01)
+    assert board.busy("t") == 2  # взяла две из трёх
+    assert calls == [("cron-t-A", "hi\n\na1", None), ("cron-t-B", "hi\n\nb1", None)]
+    assert cron.listing()["jobs"][0]["running"] is True
+
+    out["text"] = line("C", "c2")
+    assert cron.start(job, launch) == ""  # check идёт, пока ключи работают
+    await asyncio.sleep(0.01)
+    assert seen[-1] == "export EACH_BUSY='A B'" and len(calls) == 2  # места нет, C ждёт
+
+    gates["cron-t-A"].set()
+    await asyncio.sleep(0.01)
+    out["text"] = line("A", "a2")
+    assert cron.start(job, launch) == ""
+    await asyncio.sleep(0.01)
+    assert calls[2:] == [("cron-t-C", "hi\n\nc1\n\nc2", None)]  # ждавший первым, A ждёт места
+
+    gates["cron-t-B"].set()
+    await asyncio.sleep(0.01)
+    out["text"] = ""
+    assert cron.start(job, launch) == ""
+    await asyncio.sleep(0.01)
+    assert calls[3:] == [("cron-t-A", "a2", "s-cron-t-A")]  # та же сессия, без промпта задачи
+    for g in gates.values():
+        g.set()
+    await asyncio.gather(*cron._tasks)

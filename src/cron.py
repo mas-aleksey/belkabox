@@ -32,6 +32,10 @@
 `cards` — права задачи на доске (`board`): `{"to": [...], "gate": true, "pool": "имя"}`.
 Действия задачи на доске бот применяет до и после `check` и после запуска, новое на доске
 едет в промпт вместе с выводом `check`.
+`each: N` — задача по ключам: каждая строка вывода `check` — JSON `{"key", "text"}`, и на
+каждый ключ свой прогон, одновременно не больше `N` (`_fan`). Ключ — своя сессия: следующий
+текст того же ключа продолжает её. Ключи, чьи прогоны идут, `check` получает в `EACH_BUSY`
+через пробел и пропускает их. Из очереди `cards.pool` задача берёт до `N` карточек.
 
 Запуск идёт той же дорогой, что промпт из панели (`webui.launch`), в скоуп
 `web:cron-<name>`: прогон виден в `/api/status`, останавливается тем же «стоп», сессия
@@ -69,7 +73,7 @@ PANE = "cron-"
 NAME_RE = re.compile(r"[0-9a-zA-Z-]{1,40}\Z")
 FIELDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 KEYS = {"name", "cron", "prompt", "project", "model", "effort", "tools", "enabled",
-        "mode", "check", "notify", "hook", "cards", "deny"}
+        "mode", "check", "notify", "hook", "cards", "deny", "each"}
 # Дальше этого `next_run` не ищет: `0 0 30 2 *` не наступит никогда, и без предела
 # поиск крутился бы бесконечно.
 HORIZON = timedelta(days=5 * 366)
@@ -168,6 +172,7 @@ class Job:
     notify: bool = False
     hook: frozenset | None = None  # часы, когда сигнал будит задачу; None — сигналом не будится
     cards: dict = dataclasses.field(default_factory=dict)  # права на доске, `board.apply`
+    each: int | None = None  # прогон на ключ из вывода `check`, не больше стольких сразу
     spec: Spec | None = None
     error: str = ""
 
@@ -226,6 +231,9 @@ def _job(item: object, i: int, seen: set[str]) -> Job:
         if job.mode and job.mode not in runner.MODES:
             raise ValueError(f"mode — одно из: {', '.join(runner.MODES)}")
         job.check = _opt_str(item, "check")
+        job.each = item.get("each")
+        if job.each is not None and not (type(job.each) is int and 1 <= job.each <= 10 and job.check):
+            raise ValueError("each — число 1–10, только вместе с check")
         job.notify = item.get("notify", False)
         if not isinstance(job.notify, bool):
             raise ValueError("notify — true или false")
@@ -388,10 +396,10 @@ async def _cards(job: Job, project: str, news: bool = False, last: bool = False)
     try:
         wake, human = board.ingest(job.name, project, job.cards)
         if news:
-            text = board.news(job.name, job.cards)
+            text = board.news(job.name, job.cards, job.each or 1)
         board.snapshot(job.name, project, job.cards)
         pool = job.cards.get("pool")
-        free = last and pool and not board.busy(job.name) and board.queued(pool)
+        free = last and pool and board.busy(job.name) < (job.each or 1) and board.queued(pool)
         poke(wake | {job.name} if free else wake - {job.name})
         await board.tell(human)
     except Exception:
@@ -400,6 +408,8 @@ async def _cards(job: Job, project: str, news: bool = False, last: bool = False)
 
 
 async def _fire(job: Job, project: str, launch) -> None:
+    if job.each:
+        return await _fan(job, project, launch)
     rec: dict = {"at": time.time(), "project": project}
     held = None
     try:
@@ -455,6 +465,110 @@ async def _fire(job: Job, project: str, launch) -> None:
         note = f"Вывод проверки сохранён и уйдёт со следующим запуском, попытка {held['tries']} из {TRIES}."
     if job.notify:
         await _notify(job.name, rec, project, note)
+
+
+# Задача с `each`: ключи, чьи прогоны идут. Свой `_running` у неё держит только check и раздачу,
+# чтобы check шёл по расписанию и пока ключи работают.
+_keys: dict[str, set[str]] = {}
+
+
+def _load(key: str) -> dict:
+    return json.loads(store.get(key) or "null") or {}
+
+
+async def _fan(job: Job, project: str, launch) -> None:
+    """check, затем прогон на каждый ключ его вывода. Вывод ключа без свободного места или с
+    упавшим прогоном ждёт в `held` по ключу, как у обычной задачи."""
+    busy = _keys.setdefault(job.name, set())
+    rec: dict = {"at": time.time(), "project": project}
+    try:
+        if news := await _cards(job, project, news=True):  # заодно добрать карточки до `each`
+            log.info("расписание: %s — доска без прогона:\n%s", job.name, news)
+        quoted = " ".join(sorted(busy))
+        rc, out = await runner.check(f"export EACH_BUSY='{quoted}'; {job.check}", project, job=job.name)
+        if rc:
+            raise RuntimeError(f"check, код {rc}: {out[-2000:]}")
+        await _cards(job, project)
+        # Не словарь — вывод от тех времён, когда задача была без `each`: ключа у него нет.
+        held = {k: v for k, v in _load(_held_key(job.name)).items() if isinstance(v, dict)}
+        for line in filter(str.strip, out.splitlines()):
+            try:
+                item = json.loads(line)
+                key, text = item["key"], item["text"]
+            except (ValueError, KeyError, TypeError):
+                key = text = None
+            if not (isinstance(key, str) and NAME_RE.match(key) and isinstance(text, str)):
+                raise RuntimeError(f"check: строка не {{\"key\", \"text\"}}: {line[:300]}")
+            old = held.get(key, {"text": "", "tries": 0})
+            held[key] = {"text": "\n\n".join(t for t in (old["text"], text) if t), "tries": old["tries"]}
+        for key, h in held.items():
+            if key in busy or len(busy) >= job.each:
+                continue
+            busy.add(key)
+            h["tries"] += 1
+            task = asyncio.create_task(_item(job, project, launch, key, h["text"], h["tries"]))
+            _tasks.add(task)
+            task.add_done_callback(_tasks.discard)
+        store.put(_held_key(job.name), json.dumps(held, ensure_ascii=False) if held else None)
+    except Exception as err:
+        log.exception("расписание: запуск %s упал", job.name)
+        rec |= {"error": f"{type(err).__name__}: {err}", "end": time.time()}
+        _record(job.name, rec)
+        if job.notify:
+            await _notify(job.name, rec, project)
+    finally:
+        _running.discard(job.name)
+        if job.name in _again:
+            _again.discard(job.name)
+            wake(job, launch)
+
+
+def _transcript(project: str, sid: str) -> Path:
+    return sessions.TRANSCRIPTS / sessions.slug(project) / f"{sid}.jsonl"
+
+
+async def _item(job: Job, project: str, launch, key: str, text: str, tries: int) -> None:
+    """Прогон одного ключа: продолжает его сессию, а её нет — начинает новую с промптом задачи.
+    Сессию ключа автоочистка снесла — тоже новая.
+    ponytail: карта ключ → сессия чистится только от снесённых сессий, ключей в ней столько,
+    сколько их было за срок `JOB_SESSIONS_DAYS`."""
+    name = f"{job.name}-{key}"
+    rec: dict = {"at": time.time(), "project": project, "key": key}
+    smap = f"cron:{job.name}:s"
+    sid = _load(smap).get(key)
+    if sid and not _transcript(project, sid).exists():
+        sid = None
+    try:
+        _record(job.name, rec)
+        task, got, _ = launch(PANE + name, text if sid else f"{job.prompt}\n\n{text}", project, sid,
+                              job.model, job.effort, job.tools, mode=job.mode, job=job.name,
+                              deny=job.deny)
+        if sid := await asyncio.shield(got):
+            store.mark_job_session(sid)
+            rec["session"] = sid
+            _record(job.name, rec)
+            sids = {k: s for k, s in _load(smap).items() if _transcript(project, s).exists()}
+            store.put(smap, json.dumps(sids | {key: sid}))
+        rec["error"] = await task
+    except Exception as err:
+        log.exception("расписание: запуск %s упал", name)
+        rec["error"] = f"{type(err).__name__}: {err}"
+    finally:
+        rec["end"] = time.time()
+        _record(job.name, rec)
+        _keys[job.name].discard(key)
+        await _cards(job, project, last=True)
+    held = _load(_held_key(job.name))
+    note = ""
+    if not rec.get("error") or tries >= TRIES:
+        held.pop(key, None)
+        if rec.get("error"):
+            note = f"Вывод проверки не разобран за {TRIES} запуска, больше не повторю:\n\n{text}"
+    else:
+        note = f"Вывод проверки сохранён и уйдёт со следующим запуском, попытка {tries} из {TRIES}."
+    store.put(_held_key(job.name), json.dumps(held, ensure_ascii=False) if held else None)
+    if job.notify:
+        await _notify(name, rec, project, note)
 
 
 async def _notify(name: str, rec: dict, project: str, note: str = "") -> None:
@@ -518,7 +632,7 @@ def poke(names: set[str]) -> None:
             continue
         pool = j.cards.get("pool")
         if j.name not in names:
-            if pool not in names or board.busy(j.name):
+            if pool not in names or board.busy(j.name) >= (j.each or 1):
                 continue
             left.setdefault(pool, len(board.queued(pool)))
             if not left[pool]:
@@ -579,6 +693,6 @@ def listing() -> dict:
                      "mode": j.mode, "check": j.check, "notify": j.notify,
                      "hook": sorted(j.hook) if j.hook else None,
                      "next": nxt.timestamp() if nxt else None,
-                     "last": last(j.name), "running": j.name in _running})
+                     "last": last(j.name), "running": j.name in _running or bool(_keys.get(j.name))})
     return {"path": str(SCHEDULE), "exists": SCHEDULE.exists(), "error": error,
             "jobs": rows}

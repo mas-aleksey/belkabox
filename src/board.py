@@ -172,10 +172,10 @@ def ready(card: dict) -> bool:
     return base is None or base["stage"] in CLOSED
 
 
-def busy(job: str) -> bool:
-    """У задачи есть карточка в работе."""
-    return bool(db().execute(f"SELECT 1 FROM cards WHERE owner = ? AND stage NOT IN "
-                             f"({','.join('?' * len(IDLE))}) LIMIT 1", (job, *IDLE)).fetchone())
+def busy(job: str) -> int:
+    """Сколько карточек у задачи в работе."""
+    return db().execute(f"SELECT COUNT(*) FROM cards WHERE owner = ? AND stage NOT IN "
+                        f"({','.join('?' * len(IDLE))})", (job, *IDLE)).fetchone()[0]
 
 
 def queued(pool: str) -> list[dict]:
@@ -183,10 +183,11 @@ def queued(pool: str) -> list[dict]:
     return [c for c in _select("owner = ? AND stage = 'todo'", (pool,)) if ready(c)]
 
 
-def take(job: str, pool: str) -> dict | None:
+def take(job: str, pool: str, slots: int = 1) -> dict | None:
     """Свободный участник очереди берёт её верхнюю готовую карточку. Занят — тот, у кого
-    есть карточка в работе. Двое одну не получат: доска правится по одному действию."""
-    if busy(job):
+    в работе `slots` карточек (у задачи с `each` — её `each`). Двое одну не получат: доска
+    правится по одному действию."""
+    if busy(job) >= slots:
         return None
     for card in queued(pool)[:1]:
         _set(card["id"], owner=job, stage="doing")
@@ -488,12 +489,13 @@ FOR_AUTHOR = ("сделал", "снял", "заметка")
 FRESH = ("создал", "пропустил", "отдал", "передал")
 
 
-def news(job: str, rights: dict) -> str:
+def news(job: str, rights: dict, slots: int = 1) -> str:
     """Что изменилось на доске для задачи с прошлого раза, текстом к промпту. Пусто —
-    ничего. Свободный участник очереди тут же получает из неё карточку. Карточку в new
-    исполнитель не видит, пока человек её не пропустит."""
+    ничего. Свободный участник очереди тут же добирает из неё карточки до `slots`. Карточку
+    в new исполнитель не видит, пока человек её не пропустит."""
     if pool := rights.get("pool"):
-        take(job, pool)
+        while take(job, pool, slots):
+            pass
     seen = int(store.get(f"board:seen:{job}") or 0)
     rows = db().execute(
         "SELECT l.id, l.card, l.who, l.what, l.note, c.owner FROM card_log l "
