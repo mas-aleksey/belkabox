@@ -74,6 +74,21 @@ def set_name(sid: str, name: str | None) -> None:
     put(_name_key(sid), name or None)
 
 
+# Сессия, которую начал запуск по расписанию. По метке автоочистка отличает её от
+# разговоров человека: те она не трогает.
+def _job_key(sid: str) -> str:
+    return f"job:{sid}"
+
+
+def mark_job_session(sid: str) -> None:
+    put(_job_key(sid), "1")
+
+
+def job_sessions() -> set[str]:
+    rows = conn().execute("SELECT key FROM state WHERE key LIKE 'job:%'").fetchall()
+    return {k[len("job:"):] for (k,) in rows}
+
+
 # Итог последнего прогона сессии: когда кончился и сколько шёл. Один ключ на сессию,
 # новый прогон его перезаписывает — панели нужна только строка под последним ответом,
 # и после F5 и рестарта бота она должна стоять на месте.
@@ -126,8 +141,9 @@ def forget_sessions(ids: list[str]) -> int:
     cur = conn().execute(f"DELETE FROM sessions WHERE session_id IN ({marks})", tuple(ids))
     # Имя лежит в `state` и по транскрипту уже не находится: не снять его здесь — значит
     # копить ключи мёртвых сессий вечно, потому что искать их потом будет не по чему.
-    conn().execute(f"DELETE FROM state WHERE key IN ({marks}, {marks})",
-                   tuple(k for sid in ids for k in (_name_key(sid), _stat_key(sid))))
+    conn().execute(f"DELETE FROM state WHERE key IN ({marks}, {marks}, {marks})",
+                   tuple(k for sid in ids
+                         for k in (_name_key(sid), _stat_key(sid), _job_key(sid))))
     return cur.rowcount
 
 

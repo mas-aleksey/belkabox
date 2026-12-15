@@ -429,6 +429,7 @@ async def _fire(job: Job, project: str, launch) -> None:
                               deny=job.deny)
         # Сессию пишем, как только она известна: вкладка даёт ссылку и на идущий прогон.
         if sid := await asyncio.shield(got):
+            store.mark_job_session(sid)
             rec["session"] = sid
             _record(job.name, rec)
         rec["error"] = await task
@@ -551,6 +552,18 @@ async def loop(launch) -> None:
             tick(now, launch)
         except Exception:
             log.exception("расписание: тик упал")
+        if now.minute == 0:
+            task = asyncio.create_task(_purge_jobs())
+            _tasks.add(task)
+            task.add_done_callback(_tasks.discard)
+
+
+async def _purge_jobs() -> None:
+    try:
+        if killed := await sessions.purge_jobs():
+            log.info("автоочистка сессий задач: %s", killed)
+    except Exception:
+        log.exception("автоочистка сессий задач упала")
 
 
 def listing() -> dict:

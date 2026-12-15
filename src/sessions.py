@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import store
@@ -82,6 +83,15 @@ def title(path: Path) -> str:
     на строку списка."""
     if name := store.name_of(path.stem):
         return name
+    st = path.stat()
+    return _scan_title(path, st.st_mtime_ns, st.st_size)
+
+
+# Кэш по mtime и размеру: задачи плодят сотни сессий в одном проекте, и панель на каждое
+# открытие читала 30 транскриптов целиком — 28 МБ, 3-7 с у surf (2026-12-15). Изменённый
+# файл даёт новый ключ и перечитывается.
+@lru_cache(maxsize=4096)
+def _scan_title(path: Path, mtime_ns: int, size: int) -> str:
     found = ""
     for line in path.read_text("utf-8", "replace").splitlines():
         if '"ai-title"' not in line and '"last-prompt"' not in line:
@@ -117,7 +127,7 @@ def _home() -> Path:
     return TRANSCRIPTS.parent
 
 
-def stale(older_than: float) -> list[dict]:
+def stale(older_than: float, only: set[str] | None = None) -> list[dict]:
     """Сессии всех проектов старше `older_than` секунд, свежие сверху.
 
     Возраст — `mtime` транскрипта. Это же и защита: у работающей сессии он обновляется
@@ -133,6 +143,8 @@ def stale(older_than: float) -> list[dict]:
     # агента, а такого файла не существует. `missing_ok=True` глотал промах молча,
     # отчёт рапортовал об удалении, и те же строки возвращались на следующем открытии.
     for path in TRANSCRIPTS.glob("*/*.jsonl"):
+        if only is not None and path.stem not in only:
+            continue  # до `title`: он читает транскрипт целиком
         age = now - path.stat().st_mtime
         if age <= older_than:
             continue
@@ -367,3 +379,17 @@ async def run_drop(doomed: list[dict], orphans_older: float = float("inf")) -> d
 
 async def run_purge(older: float) -> dict:
     return await run_drop(await asyncio.to_thread(stale, older), older)
+
+
+# Автоочистка сессий задач: старше стольких дней без записи. Пусто — выключена. Задачи
+# плодят сотни сессий в сутки, и список в панели от них тормозил (surf, 2026-12-15).
+# Разговоры человека не трогает: удаляются только сессии с меткой `store.mark_job_session`.
+JOB_SESSIONS_DAYS = os.environ.get("JOB_SESSIONS_DAYS", "")
+
+
+async def purge_jobs() -> dict | None:
+    if not JOB_SESSIONS_DAYS:
+        return None
+    older = days(JOB_SESSIONS_DAYS) * 86400
+    doomed = await asyncio.to_thread(stale, older, store.job_sessions())
+    return await run_drop(doomed, older) if doomed else None
