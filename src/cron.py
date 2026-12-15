@@ -36,6 +36,8 @@
 каждый ключ свой прогон, одновременно не больше `N` (`_fan`). Ключ — своя сессия: следующий
 текст того же ключа продолжает её. Ключи, чьи прогоны идут, `check` получает в `EACH_BUSY`
 через пробел и пропускает их. Из очереди `cards.pool` задача берёт до `N` карточек.
+Первая строка сообщения прогону — `слот K`, K от 0 до N−1: место среди идущих сейчас, свободное
+у двух одновременных прогонов разное. По нему прогон берёт себе общий ресурс, например базу тестов.
 
 Запуск идёт той же дорогой, что промпт из панели (`webui.launch`), в скоуп
 `web:cron-<name>`: прогон виден в `/api/status`, останавливается тем же «стоп», сессия
@@ -467,9 +469,9 @@ async def _fire(job: Job, project: str, launch) -> None:
         await _notify(job.name, rec, project, note)
 
 
-# Задача с `each`: ключи, чьи прогоны идут. Свой `_running` у неё держит только check и раздачу,
-# чтобы check шёл по расписанию и пока ключи работают.
-_keys: dict[str, set[str]] = {}
+# Задача с `each`: ключи, чьи прогоны идут, и их слоты. Свой `_running` у неё держит только check
+# и раздачу, чтобы check шёл по расписанию и пока ключи работают.
+_keys: dict[str, dict[str, int]] = {}
 
 
 def _load(key: str) -> dict:
@@ -479,7 +481,7 @@ def _load(key: str) -> dict:
 async def _fan(job: Job, project: str, launch) -> None:
     """check, затем прогон на каждый ключ его вывода. Вывод ключа без свободного места или с
     упавшим прогоном ждёт в `held` по ключу, как у обычной задачи."""
-    busy = _keys.setdefault(job.name, set())
+    busy = _keys.setdefault(job.name, {})
     rec: dict = {"at": time.time(), "project": project}
     try:
         if news := await _cards(job, project, news=True):  # заодно добрать карточки до `each`
@@ -504,9 +506,9 @@ async def _fan(job: Job, project: str, launch) -> None:
         for key, h in held.items():
             if key in busy or len(busy) >= job.each:
                 continue
-            busy.add(key)
+            busy[key] = min(set(range(job.each)) - set(busy.values()))
             h["tries"] += 1
-            task = asyncio.create_task(_item(job, project, launch, key, h["text"], h["tries"]))
+            task = asyncio.create_task(_item(job, project, launch, key, h["text"], h["tries"], busy[key]))
             _tasks.add(task)
             task.add_done_callback(_tasks.discard)
         store.put(_held_key(job.name), json.dumps(held, ensure_ascii=False) if held else None)
@@ -527,7 +529,7 @@ def _transcript(project: str, sid: str) -> Path:
     return sessions.TRANSCRIPTS / sessions.slug(project) / f"{sid}.jsonl"
 
 
-async def _item(job: Job, project: str, launch, key: str, text: str, tries: int) -> None:
+async def _item(job: Job, project: str, launch, key: str, text: str, tries: int, slot: int) -> None:
     """Прогон одного ключа: продолжает его сессию, а её нет — начинает новую с промптом задачи.
     Сессию ключа автоочистка снесла — тоже новая.
     ponytail: карта ключ → сессия чистится только от снесённых сессий, ключей в ней столько,
@@ -540,7 +542,8 @@ async def _item(job: Job, project: str, launch, key: str, text: str, tries: int)
         sid = None
     try:
         _record(job.name, rec)
-        task, got, _ = launch(PANE + name, text if sid else f"{job.prompt}\n\n{text}", project, sid,
+        said = f"слот {slot}\n{text}"
+        task, got, _ = launch(PANE + name, said if sid else f"{job.prompt}\n\n{said}", project, sid,
                               job.model, job.effort, job.tools, mode=job.mode, job=job.name,
                               deny=job.deny)
         if sid := await asyncio.shield(got):
@@ -556,7 +559,7 @@ async def _item(job: Job, project: str, launch, key: str, text: str, tries: int)
     finally:
         rec["end"] = time.time()
         _record(job.name, rec)
-        _keys[job.name].discard(key)
+        _keys[job.name].pop(key, None)
         await _cards(job, project, last=True)
     held = _load(_held_key(job.name))
     note = ""

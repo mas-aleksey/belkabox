@@ -532,7 +532,7 @@ async def test_each_runs_a_session_per_key(schedule, tmp_path, monkeypatch):
     assert cron.start(job, launch) == ""
     await asyncio.sleep(0.01)
     assert board.busy("t") == 2  # взяла две из трёх
-    assert calls == [("cron-t-A", "hi\n\na1", None), ("cron-t-B", "hi\n\nb1", None)]
+    assert calls == [("cron-t-A", "hi\n\nслот 0\na1", None), ("cron-t-B", "hi\n\nслот 1\nb1", None)]
     assert cron.listing()["jobs"][0]["running"] is True
 
     out["text"] = line("C", "c2")
@@ -545,14 +545,14 @@ async def test_each_runs_a_session_per_key(schedule, tmp_path, monkeypatch):
     out["text"] = line("A", "a2")
     assert cron.start(job, launch) == ""
     await asyncio.sleep(0.01)
-    assert calls[2:] == [("cron-t-C", "hi\n\nc1\n\nc2", None)]  # ждавший первым, A ждёт места
+    assert calls[2:] == [("cron-t-C", "hi\n\nслот 0\nc1\n\nc2", None)]  # ждавший первым, A ждёт места
 
     gates["cron-t-B"].set()
     await asyncio.sleep(0.01)
     out["text"] = ""
     assert cron.start(job, launch) == ""
     await asyncio.sleep(0.01)
-    assert calls[3:] == [("cron-t-A", "a2", "s-cron-t-A")]  # та же сессия, без промпта задачи
+    assert calls[3:] == [("cron-t-A", "слот 1\na2", "s-cron-t-A")]  # та же сессия, без промпта задачи
     for g in gates.values():
         g.set()
     await asyncio.gather(*cron._tasks)
