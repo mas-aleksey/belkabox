@@ -437,7 +437,14 @@ def test_box(tmp_path, monkeypatch):
     assert "--add-host" not in argv
     monkeypatch.setenv("TASKS_ANTHROPIC_BASE_URL", "https://pool.example:8443")
     monkeypatch.setattr(runner.socket, "gethostbyname", lambda h: "172.30.13.3")
-    assert runner.pin_model_host() == ["--add-host", "pool.example:172.30.13.3"]
+    assert runner.pin_hosts() == ["--add-host", "pool.example:172.30.13.3"]
+    monkeypatch.setenv("TASKS_PIN_HOSTS", "tg.example  bad.example")
+    monkeypatch.setattr(runner.socket, "gethostbyname",
+                        lambda h: {"pool.example": "172.30.13.3", "tg.example": "172.30.13.4"}[h]
+                        if h != "bad.example" else (_ for _ in ()).throw(OSError()))
+    assert runner.pin_hosts() == ["--add-host", "pool.example:172.30.13.3",
+                                  "--add-host", "tg.example:172.30.13.4"]
+    monkeypatch.delenv("TASKS_PIN_HOSTS")
     assert "pool.example:172.30.13.3" in runner.box(cwd, "dontAsk", "claude")[0]
     monkeypatch.delenv("TASKS_ANTHROPIC_BASE_URL")
     assert argv[:2] == ["docker", "run"] and argv[-3:] == ["--entrypoint", "claude",
