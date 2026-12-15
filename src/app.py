@@ -508,7 +508,8 @@ CARD_HELP = "Новая карточка — сообщением в топик 
 
 
 def _card_text(c: dict) -> str:
-    text = f"🗂 {render.esc(board.line(c))}"
+    # Обрезки держат сообщение в 4096 знаках хотя бы без разметки: `_say` тогда шлёт его так.
+    text = f"🗂 {render.esc(board.line(c)[:600])}"
     if c["body"] and c["stage"] not in board.CLOSED:
         text += f"\n\n{render.esc(c['body'][:1500])}"
     if last := board.history(c["id"], 1):
@@ -726,7 +727,9 @@ async def _post(bot: Bot, group: str, name: str, body: str,
         if not thread:
             raise LookupError
         return await _say(bot, group, int(thread), body, markup)
-    except (LookupError, TelegramBadRequest):
+    except (LookupError, TelegramBadRequest) as err:
+        if isinstance(err, TelegramBadRequest) and "thread" not in str(err).lower():
+            raise  # не топик пропал, а само сообщение не так: новый топик не поможет
         thread = str((await bot.create_forum_topic(group, name)).message_thread_id)
         store.put(f"topic:{name}", thread)
         return await _say(bot, group, int(thread), body, markup)

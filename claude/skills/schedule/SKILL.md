@@ -84,8 +84,15 @@ card done #12 [result]
 card drop #12 [why]
 ```
 
+- A task-folder job runs `card` through `Bash`: the row's `tools` include `"Bash"` and
+  the folder's allow list has `Bash(card:*)`. A job that keeps `tools: []` because its
+  folder allows a send command gives cards from `check` instead: `CARD_DIR` is set there
+  too.
 - The bot applies the actions after `check` and after the run. A new card has no number
-  until then: tie two new cards together with `--key` and `--after`.
+  until then: tie two new cards together with `--key` and `--after`. A refused action
+  comes back in the next run's prompt.
+- `--after` makes the card wait until the base is closed: `card list` shows «после #12».
+  A key is free again once its card is closed.
 - What changed on the board for the job is appended to its prompt, like `check` output:
   a card for it, an answer to its question, the result of a card it gave. A job with
   `check` runs when either has something.
@@ -145,7 +152,8 @@ Absolute paths start with `//`.
       "Read(//projects/tasks/<name>/**)",
       "Edit(//projects/tasks/<name>/state/**)",
       "Write(//projects/tasks/<name>/state/**)",
-      "Bash(python3 check.py send:*)"
+      "Bash(python3 check.py send:*)",
+      "Bash(card:*)"
     ],
     "deny": ["Read(//projects/tasks/<name>/.env)"]
   }

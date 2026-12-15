@@ -87,7 +87,8 @@ def test_wait_on_human_and_hop_limit():
 
 
 def test_ingest_by_folder_and_symlinks(tmp_path):
-    d = board.dir_of("a", "/nowhere")
+    board.snapshot("a", "/nowhere", {})
+    d = board.home("a", "/nowhere")
     (d / "out" / "1.json").write_text(json.dumps({"op": "add", "to": "b", "title": "x"}))
     (d / "out" / "2.json").write_text("{битый")
     secret = tmp_path / "secret.json"
@@ -102,9 +103,19 @@ def test_ingest_by_folder_and_symlinks(tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     os.symlink(elsewhere, board.DATA / "evil")
-    assert board.dir_of("evil", "/nowhere") is None
+    assert board._dir("evil", "/nowhere") is None
     board.snapshot("evil", "/nowhere", {})
+    board.ingest("evil", "/nowhere", {})
     assert not list(elsewhere.iterdir())
+
+
+def test_refusals_reach_the_job_once():
+    board.snapshot("a", "/nowhere", {})
+    out = board.home("a", "/nowhere") / "out"
+    (out / "1.json").write_text(json.dumps({"op": "add", "to": "zz", "title": "мимо"}))
+    board.ingest("a", "/nowhere", {"to": ["b"]})
+    assert "Не применено: card add мимо: a не ставит карточки для zz" in board.news("a", {})
+    assert board.news("a", {}) == ""
 
 
 def test_news_cursor_and_author_filter():
@@ -121,7 +132,7 @@ def test_news_cursor_and_author_filter():
 def test_cli_writes_op_and_checks_rights(monkeypatch, capsys):
     c, *_ = add(ME, "a")
     board.snapshot("a", "/nowhere", {"to": ["b"]})
-    d = board.dir_of("a", "/nowhere")
+    d = board.home("a", "/nowhere")
     monkeypatch.setenv("CARD_DIR", str(d))
     card.main(["list"])
     assert f"#{c['id']} todo" in capsys.readouterr().out
@@ -134,3 +145,34 @@ def test_cli_writes_op_and_checks_rights(monkeypatch, capsys):
     board.ingest("a", "/nowhere", {"to": ["b"]})
     assert board.find("k1")["author"] == "a"
     assert board.get(c["id"])["wait"] == ME
+
+
+def test_review_fixes():
+    # Карточка в new: исполнитель её не видит и в снимке, автор видит.
+    c, *_ = add("chats", "manager", rights={"to": ["manager"], "gate": True})
+    assert c["id"] not in [x["id"] for x in board.mine("manager", {})]
+    assert c["id"] in [x["id"] for x in board.mine("chats", {})]
+    # Текст задаче с gate другой задаче — только новой карточкой.
+    with pytest.raises(board.Refused, match="gate"):
+        board.apply("chats", {"op": "note", "card": c["id"], "text": "x"}, {"gate": True})
+    # «да» человека обнуляет пересылки.
+    _, human = board.apply("a", {"op": "add", "to": "b", "title": "t"}, {"to": ["b"]}, hop=board.MAX_HOP)
+    deep = max(human)
+    board.act({"op": "approve", "card": deep}, [])
+    assert board.get(deep)["hop"] == 0
+    # Заметка задачи задачу не будит, заметка человека будит.
+    n, *_ = add("a", "b")
+    assert do("a", "note", card=n["id"], text="к сведению") == (set(), set())
+    assert board.act({"op": "note", "card": n["id"], "text": "срочно"}, []) == {"b"}
+    # done будит автора-задачу.
+    assert do("b", "done", card=n["id"])[0] == {"a"}
+    # Ключ закрытой свободен, `after` по номеру — `#номер`.
+    k1, *_ = add(ME, "b", key="K")
+    do("b", "done", card=k1["id"])
+    k2, *_ = add(ME, "b", key="K", after=str(k1["id"]))
+    assert board.find("K")["id"] == k2["id"] and k2["after"] == f"#{k1['id']}"
+    assert board.find(str(k2["id"]))["id"] == k2["id"]
+    # Огромный номер — «нет карточки», а не падение.
+    assert board.get(2 ** 70) is None
+    with pytest.raises(board.Refused):
+        do(ME, "note", card=2 ** 70, text="x")

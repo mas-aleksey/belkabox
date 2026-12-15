@@ -17,7 +17,8 @@
   card done #12 [итог]
   card drop #12 [почему]
 
-Текст `-` читается из stdin. КОМУ — задача, очередь или «я».
+Текст `-` читается из stdin. КОМУ — задача, очередь или «я». «после #12» — карточка ждёт
+закрытия #12, браться рано. Что бот отклонил, придёт в следующий запуск.
 """
 
 import argparse
@@ -48,8 +49,9 @@ def load() -> tuple[Path, dict]:
 
 def line(c: dict) -> str:
     wait = f" ждёт {c['wait'] or 'своё условие'}" if c["stage"] == "wait" else ""
+    after = f" после {c['after']}" if c["after"] else ""  # бот кладёт сюда только незакрытую основу
     links = "".join(f" {k}={v}" for k, v in c["links"].items())
-    return f"#{c['id']} {c['stage']}{wait} «{c['title']}» от {c['author']} для {c['owner']}{links}"
+    return f"#{c['id']} {c['stage']}{wait}{after} «{c['title']}» от {c['author']} для {c['owner']}{links}"
 
 
 def text(value: str | None) -> str:
@@ -117,6 +119,8 @@ def main(argv=None) -> None:
     if cmd == "ask" and args.to == HUMAN:  # спросить человека — это ждать его
         cmd, args.on = "wait", HUMAN
     owner = cmd == "add" or c["owner"] == job
+    if cmd == "add" and len(args.title) > 200:
+        fail("заголовок — до 200 знаков, подробности — текстом")
     if cmd in ("add", "ask") and args.to not in snap["to"]:
         fail(f"тебе нельзя ставить карточки для {args.to}; можно: {', '.join(snap['to']) or 'никому'}")
     if cmd == "drop" and not owner and not (c["author"] == job and c["stage"] in ("new", "todo")):

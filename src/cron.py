@@ -372,16 +372,19 @@ def start(job: Job, launch) -> str:
     return ""
 
 
-async def _cards(job: Job, project: str, news: bool = False) -> str:
+async def _cards(job: Job, project: str, news: bool = False, last: bool = False) -> str:
     """Действия задачи на доске — применить, получателей — разбудить, снимок для `card` —
-    обновить. С `news` ещё и новое на доске для неё: текст к промпту."""
+    обновить. С `news` ещё и новое на доске для неё: текст к промпту. `last` — запуск
+    кончился: освободившийся участник очереди будит себя, если в ней есть готовое."""
     text = ""
     try:
         wake, human = board.ingest(job.name, project, job.cards)
         if news:
             text = board.news(job.name, job.cards)
         board.snapshot(job.name, project, job.cards)
-        poke(wake - {job.name})
+        pool = job.cards.get("pool")
+        free = last and pool and not board.busy(job.name) and board.queued(pool)
+        poke(wake | {job.name} if free else wake - {job.name})
         await board.tell(human)
     except Exception:
         log.exception("доска: %s", job.name)
@@ -427,7 +430,7 @@ async def _fire(job: Job, project: str, launch) -> None:
         if "error" in rec:
             rec["end"] = time.time()
             _record(job.name, rec)
-        await _cards(job, project)
+        await _cards(job, project, last=True)
         _running.discard(job.name)
         if job.name in _again:
             _again.discard(job.name)
@@ -495,13 +498,23 @@ def names() -> list[str]:
 
 
 def poke(names: set[str]) -> None:
-    """Будить задачи с `hook` — по имени или по очереди, где они участники. Без `hook`
-    задача увидит карточку в свой запуск по расписанию."""
+    """Будить задачи с `hook` — по имени, а по очереди — свободных участников, сколько в
+    ней готовых карточек. Без `hook` задача увидит карточку в свой запуск по расписанию."""
     if not names or _launch is None:
         return
+    left: dict[str, int] = {}  # очередь → сколько ещё участников будить
     for j in load()[0]:
-        if (j.name in names or j.cards.get("pool") in names) and j.hook and j.enabled and not j.error:
-            log.info("доска: %s — %s", j.name, wake(j, _launch))
+        if not (j.hook and j.enabled and not j.error):
+            continue
+        pool = j.cards.get("pool")
+        if j.name not in names:
+            if pool not in names or board.busy(j.name):
+                continue
+            left.setdefault(pool, len(board.queued(pool)))
+            if not left[pool]:
+                continue
+            left[pool] -= 1
+        log.info("доска: %s — %s", j.name, wake(j, _launch))
 
 
 def tick(now: datetime, launch) -> None:

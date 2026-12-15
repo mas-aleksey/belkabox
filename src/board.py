@@ -1,7 +1,7 @@
 """Доска задач песочницы: карточки, которые задачи и человек ставят друг другу.
 
 Одна доска на бота, таблицы в его `bot.db`. Задача пишет на доску командой `card`
-(`card.py`): та кладёт действия файлами в папку доски задачи (`dir_of`), а бот забирает их
+(`card.py`): та кладёт действия файлами в папку доски задачи (`_dir`), а бот забирает их
 после `check` и после запуска (`ingest`). Автор — имя задачи, из чьей папки пришёл файл.
 Контейнер задачи видит только свою папку, и чужое имя ему не написать. Задачи одной папки
 друг другу доверяют: у них общий код и ключи. Задача в самом боте пишет в `/data/board/<имя>`
@@ -102,6 +102,8 @@ def _card(row) -> dict:
 
 
 def get(cid: int) -> dict | None:
+    if not 0 < cid < 2 ** 63:  # больше sqlite не хранит: OverflowError вместо «нет карточки»
+        return None
     row = db().execute(f"SELECT {','.join(COLS)} FROM cards WHERE id = ?", (cid,)).fetchone()
     return _card(row) if row else None
 
@@ -141,9 +143,9 @@ def _name(value) -> str:
 
 
 def find(ref: str) -> dict | None:
-    """Карточка по `#12` или по ключу."""
-    if ref.startswith("#") and ref[1:].isdigit():
-        return get(int(ref[1:]))
+    """Карточка по `#12`, `12` или по ключу. Ключ поэтому не бывает из одних цифр."""
+    if ref.removeprefix("#").isdigit():
+        return get(int(ref.removeprefix("#")))
     row = db().execute(f"SELECT {','.join(COLS)} FROM cards WHERE key = ?", (ref,)).fetchone()
     return _card(row) if row else None
 
@@ -151,7 +153,7 @@ def find(ref: str) -> dict | None:
 def add(author: str, to: str, title: str, body: str = "", key: str | None = None,
         after: str | None = None, hop: int = 0, gate: bool = False) -> dict:
     if key and (old := find(key)):
-        raise Refused(f"карточка с ключом {key} уже есть: #{old['id']}")
+        raise Refused(f"ключ {key} занят открытой #{old['id']}")
     stage = "new" if gate or hop > MAX_HOP else "todo"
     now = time.time()
     pos = db().execute("SELECT COALESCE(MAX(pos), 0) + 1 FROM cards").fetchone()[0]
@@ -170,17 +172,26 @@ def ready(card: dict) -> bool:
     return base is None or base["stage"] in CLOSED
 
 
+def busy(job: str) -> bool:
+    """У задачи есть карточка в работе."""
+    return bool(db().execute(f"SELECT 1 FROM cards WHERE owner = ? AND stage NOT IN "
+                             f"({','.join('?' * len(IDLE))}) LIMIT 1", (job, *IDLE)).fetchone())
+
+
+def queued(pool: str) -> list[dict]:
+    """Готовые карточки очереди, сверху вниз."""
+    return [c for c in _select("owner = ? AND stage = 'todo'", (pool,)) if ready(c)]
+
+
 def take(job: str, pool: str) -> dict | None:
     """Свободный участник очереди берёт её верхнюю готовую карточку. Занят — тот, у кого
     есть карточка в работе. Двое одну не получат: доска правится по одному действию."""
-    if db().execute(f"SELECT 1 FROM cards WHERE owner = ? AND stage NOT IN "
-                    f"({','.join('?' * len(IDLE))}) LIMIT 1", (job, *IDLE)).fetchone():
+    if busy(job):
         return None
-    for card in _select("owner = ? AND stage = 'todo'", (pool,)):
-        if ready(card):
-            _set(card["id"], owner=job, stage="doing")
-            _log(card["id"], "бот", "отдал", f"{job} из очереди {pool}")
-            return get(card["id"])
+    for card in queued(pool)[:1]:
+        _set(card["id"], owner=job, stage="doing")
+        _log(card["id"], "бот", "отдал", f"{job} из очереди {pool}")
+        return get(card["id"])
     return None
 
 
@@ -234,11 +245,13 @@ def apply(who: str, op: dict, rights: dict, hop: int = 0) -> tuple[set[str], set
     if kind == "add":
         to = give(op.get("to"))
         key = op.get("key") or None
-        if key is not None and not (isinstance(key, str) and KEY_RE.match(key)):
-            raise Refused("key — латиница, цифры, точка, дефис")
+        if key is not None and not (isinstance(key, str) and KEY_RE.match(key) and not key.isdigit()):
+            raise Refused("key — латиница, цифры, точка, дефис, не одни цифры")
         after = op.get("after") or None
         if after is not None and not (isinstance(after, str) and KEY_RE.match(after.lstrip("#"))):
             raise Refused("after — #номер или ключ")
+        if after and (base := find(after)):  # номер, а не ключ: ключ освободится и уйдёт к другой
+            after = f"#{base['id']}"
         card = add(who, to, _str(op.get("title"), "title", 200), text(), key, after, hop, gate)
         _route(card, wake, human)
         return wake, human
@@ -251,6 +264,9 @@ def apply(who: str, op: dict, rights: dict, hop: int = 0) -> tuple[set[str], set
     author = person or card["author"] == who
     ref = f"#{card['id']}"
     shut = card["stage"] in CLOSED
+    other = card["owner"] if who != card["owner"] else card["author"]
+    if gate and other not in (HUMAN, who) and (kind in ("note", "link") or (kind in CLOSED and op.get("note"))):
+        raise Refused(f"{ref}: у задачи с gate текст другой задаче идёт только новой карточкой, через «да»")
     if kind == "ask":
         if not owner or card["stage"] in ("new", "wait", *CLOSED):
             raise Refused(f"{ref}: спрашивать может исполнитель по взятой карточке")
@@ -275,8 +291,9 @@ def apply(who: str, op: dict, rights: dict, hop: int = 0) -> tuple[set[str], set
     elif kind == "back":
         if not owner or card["stage"] != "wait":
             raise Refused(f"{ref}: снять ожидание может исполнитель, и карточка должна ждать")
+        note = text("note")
         _set(card["id"], stage=card["back"] or "todo", wait=None, back=None)
-        _log(card["id"], who, "продолжил", text("note"))
+        _log(card["id"], who, "продолжил", note)
         if person:
             wake.add(card["owner"])
     elif kind == "move":
@@ -294,18 +311,23 @@ def apply(who: str, op: dict, rights: dict, hop: int = 0) -> tuple[set[str], set
         if not (owner or (kind == "drop" and author and card["stage"] in ("new", "todo"))):
             raise Refused(f"{ref}: закрывает исполнитель, автор снимает только невзятую")
         note = text("note")
-        _set(card["id"], stage=kind, wait=None, back=None)
+        _set(card["id"], stage=kind, wait=None, back=None, key=None)
         _log(card["id"], who, "сделал" if kind == "done" else "снял", note)
         _release(card, who, "сделана" if kind == "done" else "снята", note, wake)
         if card["author"] == HUMAN and not person:
             human.add(card["id"])
+        elif card["author"] not in (HUMAN, who):
+            wake.add(card["author"])
     elif kind == "note":
         if not (owner or author):
             raise Refused(f"{ref}: писать может исполнитель или автор")
         _log(card["id"], who, "заметка", _str(op.get("text"), "text", 20000))
-        other = card["owner"] if who != card["owner"] else card["author"]
-        if not shut and other != who:
-            (human.add(card["id"]) if other == HUMAN else wake.add(other))
+        # Задачу заметка не будит, кроме заметки человека: две задачи с `hook` иначе
+        # будили бы друг друга заметками без конца. Увидит в свой следующий запуск.
+        if not shut and other == HUMAN != who:
+            human.add(card["id"])
+        elif not shut and person:
+            wake.add(other)
     elif kind == "link":
         links = op.get("links")
         if not (owner or author):
@@ -319,7 +341,7 @@ def apply(who: str, op: dict, rights: dict, hop: int = 0) -> tuple[set[str], set
     elif person and kind == "approve":
         if card["stage"] != "new":
             raise Refused(f"{ref} не ждёт «да»")
-        _set(card["id"], stage="todo")
+        _set(card["id"], stage="todo", hop=0)
         _log(card["id"], who, "пропустил")
         _route(get(card["id"]), wake, human)
     elif person and kind == "give":
@@ -327,7 +349,7 @@ def apply(who: str, op: dict, rights: dict, hop: int = 0) -> tuple[set[str], set
             raise Refused(f"{ref} закрыта")
         to = give(op.get("to"))
         stage = card["stage"] if card["stage"] in ("new", "wait") else "todo"
-        _set(card["id"], owner=to, stage=stage)
+        _set(card["id"], owner=to, stage=stage, hop=0)
         _log(card["id"], who, "передал", to)
         if stage == "todo":
             _route(get(card["id"]), wake, human)
@@ -347,25 +369,32 @@ def home(job: str, project: str) -> Path:
     return Path(project) / "state" / "board" / job if sessions.task_of(project) else DATA / job
 
 
-def dir_of(job: str, project: str) -> Path | None:
-    """Папка доски задачи, созданная. Папку пишет задача, а читает и правит бот: ссылка по пути увела бы его в чужие файлы,
-    поэтому путь создаётся по звену и ни одно не может быть ссылкой. Иначе None."""
+def _dir(job: str, project: str, *sub: str) -> int | None:
+    """Дескриптор папки доски задачи, созданной. Папку пишет задача, а читает и правит бот:
+    ссылка увела бы его в чужие файлы. Поэтому путь открывается по звену с O_NOFOLLOW, а
+    дальше бот работает от дескриптора, и подмена звена после проверки ничего не даёт.
+    Звено — ссылка или не папка: None."""
     if sessions.task_of(project):
-        d, parts = Path(project), ("state", "board", job, "out")
+        root, parts = Path(project), ("state", "board", job, *sub)
     else:
         DATA.mkdir(parents=True, exist_ok=True)
-        d, parts = DATA, (job, "out")
-    for part in parts:
-        d = d / part
-        if d.is_symlink():
-            log.warning("доска: %s — ссылка, папка %s пропущена", d, job)
-            return None
-        d.mkdir(exist_ok=True)
-    return d.parent
+        root, parts = DATA, (job, *sub)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, dir_fd=fd)
+            fd, old = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+            os.close(old)
+    except OSError as err:
+        os.close(fd)
+        log.warning("доска: папка %s пропущена: %s", job, err)
+        return None
+    return fd
 
 
-def _read(f: Path) -> dict:
-    fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def _read(name: str, d: int) -> dict:
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise Refused("не файл")
@@ -376,56 +405,81 @@ def _read(f: Path) -> dict:
 
 
 def ingest(job: str, project: str, rights: dict) -> tuple[set[str], set[int]]:
-    """Действия задачи из её папки — по порядку файлов. Отказ пишется в журнал бота:
-    `card` проверяет права до записи, и сюда доходит только гонка или подделка.
+    """Действия задачи из её папки — по порядку файлов. Отказы задача увидит в `news`.
     Пересылка считается от карточек, над которыми задача сейчас работает."""
     wake: set[str] = set()
     human: set[int] = set()
-    if (d := dir_of(job, project)) is None:
+    if (d := _dir(job, project, "out")) is None:
         return wake, human
     hop = db().execute("SELECT COALESCE(MAX(hop), 0) FROM cards WHERE owner = ? AND stage NOT IN "
                        "('new', 'done', 'drop')", (job,)).fetchone()[0]
-    for i, f in enumerate(sorted((d / "out").glob("*.json"))):
-        try:
-            if i >= MAX_OPS:
-                raise Refused(f"больше {MAX_OPS} действий за раз")
-            w, h = apply(job, _read(f), rights, hop)
-            wake |= w
-            human |= h
-        except (OSError, ValueError, RecursionError) as err:
-            log.warning("доска: %s — %s отклонено: %s", job, f.name, err)
-        with contextlib.suppress(OSError):
-            f.unlink()
+    bad = []
+    try:
+        for i, name in enumerate(sorted(n for n in os.listdir(d) if n.endswith(".json"))):
+            op = None
+            try:
+                if i >= MAX_OPS:
+                    raise Refused(f"больше {MAX_OPS} действий за раз")
+                op = _read(name, d)
+                w, h = apply(job, op, rights, hop)
+                wake |= w
+                human |= h
+            except Exception as err:  # файл пишет задача: что бы в нём ни было, очередь не встаёт
+                log.warning("доска: %s — %s отклонено: %r", job, name, err)
+                what = f"card {op.get('op')} {op.get('card') or op.get('title') or ''}" \
+                    if isinstance(op, dict) else name
+                bad.append(f"{what}: {err}"[:300])
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=d)
+    finally:
+        os.close(d)
+    if bad:
+        old = json.loads(store.get(f"board:refused:{job}") or "[]")
+        store.put(f"board:refused:{job}", json.dumps((old + bad)[-20:], ensure_ascii=False))
     return wake, human
 
 
 def mine(job: str, rights: dict) -> list[dict]:
-    """Открытые карточки задачи: где она исполнитель или автор, и очередь, где она участник."""
+    """Открытые карточки задачи: где она исполнитель или автор, и очередь, где она участник.
+    Карточку в new исполнитель не видит, пока её не пропустит человек."""
     pool = rights.get("pool") or ""
-    return _select("stage NOT IN ('done', 'drop') AND (owner = ? OR author = ? OR owner = ?)",
+    return _select("stage NOT IN ('done', 'drop') AND (author = ? OR owner IN (?, ?) AND stage != 'new')",
                    (job, job, pool))
 
 
 def snapshot(job: str, project: str, rights: dict) -> None:
     """Снимок для `card`: её права и карточки с историей. Пишется заново целиком: старый
     файл подменяется rename, а сам rename по ссылке не идёт."""
-    if (d := dir_of(job, project)) is None:
+    if (d := _dir(job, project)) is None:
         return
     data = {"job": job, "to": list(rights.get("to", ())), "gate": bool(rights.get("gate")),
-            "pool": rights.get("pool"), "cards": [c | {"log": history(c["id"], 30)}
-                                                    for c in mine(job, rights)]}
-    tmp = d / ".cards.json.tmp"
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False)
-    tmp.replace(d / "cards.json")
+            "pool": rights.get("pool"),
+            "cards": [c | {"after": blocked(c), "log": history(c["id"], 30)} for c in mine(job, rights)]}
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir("out", dir_fd=d)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(".cards.json.tmp", dir_fd=d)
+        fd = os.open(".cards.json.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644,
+                     dir_fd=d)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(".cards.json.tmp", "cards.json", src_dir_fd=d, dst_dir_fd=d)
+    finally:
+        os.close(d)
+
+
+def blocked(c: dict) -> str | None:
+    """Основа, которой карточка ещё ждёт: браться за неё рано."""
+    return c["after"] if c["after"] and not ready(c) else None
 
 
 def line(c: dict) -> str:
     wait = f" ждёт {c['wait'] or 'своё условие'}" if c["stage"] == "wait" else ""
+    after = f" после {a}" if (a := blocked(c)) else ""
     links = "".join(f" {k}={v}" for k, v in c["links"].items())
-    return f"#{c['id']} {c['stage']}{wait} «{c['title']}» от {c['author']} для {c['owner']}{links}"
+    return f"#{c['id']} {c['stage']}{wait}{after} «{c['title']}» от {c['author']} для {c['owner']}{links}"
 
 
 # Автору чужой карточки интересен только её итог и заметки исполнителя.
@@ -452,7 +506,9 @@ def news(job: str, rights: dict) -> str:
     for _, cid, who, what, note, owner in rows:
         if owner == job or what in FOR_AUTHOR:
             said.setdefault(cid, []).append((who, what, note))
-    out = []
+    refused = json.loads(store.get(f"board:refused:{job}") or "[]")
+    store.put(f"board:refused:{job}", None)
+    out = [f"Не применено: {r}" for r in refused]
     for cid, events in said.items():
         c = get(cid)
         out.append(line(c))

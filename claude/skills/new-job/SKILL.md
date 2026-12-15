@@ -29,7 +29,9 @@ Answer before writing anything:
 - **Does it hand work on?** Another job or the human finishes what this one starts: a
   draft to a reviewer, a found problem to a fixer. That is a card, not a message — see
   «Task board» in `schedule`. The row gets `cards.to`, and `gate: true` if the job reads
-  untrusted text. The prompt says when to `card add` and to whom.
+  untrusted text. The prompt says when to `card add` and to whom. The run needs `"Bash"`
+  in `tools` and `Bash(card:*)` in the allow list. A job with `tools: []` gives cards
+  from `check`.
 - **Can the container reach it?** The task runs in the network of the sandbox's docker
   daemon, without the sandbox VPN. A source only reachable over the VPN means a plain row
   in the bot, and then it must not read untrusted text.

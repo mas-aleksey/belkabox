@@ -462,3 +462,16 @@ async def test_cards_rights_news_and_ingest(schedule):
     await asyncio.gather(*cron._tasks)
     assert "## Доска" in calls[0] and "подробно" in calls[0]
     assert [(c["author"], c["owner"]) for c in board.listing()][-1] == ("a", "b")
+
+
+def test_poke_pool_wakes_as_many_free_as_ready(schedule, monkeypatch):
+    write(schedule, [{"name": f"w{i}", "hook": True, "prompt": "hi", "cards": {"pool": "q"}}
+                     for i in range(3)])
+    woken = []
+    monkeypatch.setattr(cron, "_launch", object())
+    monkeypatch.setattr(cron, "wake", lambda j, launch: woken.append(j.name) or "")
+    for _ in range(2):
+        board.act({"op": "add", "to": "q", "title": "t"}, ["q"])
+    board.take("w0", "q")  # w0 занят, в очереди осталась одна
+    cron.poke({"q"})
+    assert woken == ["w1"]
