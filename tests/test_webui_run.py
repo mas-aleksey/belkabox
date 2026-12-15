@@ -52,7 +52,7 @@ def fake_run(monkeypatch):
     calls = []
 
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         calls.append({"prompt": prompt, "cwd": cwd, "session_id": session_id,
                       "scope": scope, "model": model, "effort": effort,
                       "tools": tools, "mode": mode})
@@ -108,7 +108,7 @@ async def test_second_prompt_queues_and_continues_first_session(client, monkeypa
     calls, release = [], asyncio.Event()
 
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         calls.append({"prompt": prompt, "session_id": session_id})
         runner._tag(scope, sid)  # настоящий run запоминает сессию так же
         yield {"type": "system", "subtype": "init", "session_id": sid}
@@ -258,7 +258,7 @@ async def test_stream_resumes_from_last_event_id(client, tmp_path, monkeypatch):
 def failing_run(monkeypatch):
     """runner.run, который отдаёт session_id и следом падение с кодом возврата."""
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         yield {"type": "system", "session_id": "11111111-2222-3333-4444-555555555555"}
         yield {"type": "_bot", "kind": "error", "rc": 2, "text": "claude: no such option"}
 
@@ -293,7 +293,7 @@ async def test_result_error_text_beats_bare_return_code(client, monkeypatch, tmp
     stderr. Поймано живьём на лимите подписки: панель показывала «rc=1» и молчала
     о том, что лимит исчерпан."""
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         yield {"type": "system", "session_id": "11111111-2222-3333-4444-555555555555"}
         yield {"type": "result", "is_error": True, "result": "You've hit your session limit"}
         yield {"type": "_bot", "kind": "error", "rc": 1, "text": ""}
@@ -319,7 +319,7 @@ async def test_stderr_text_goes_to_panel(client, monkeypatch, tmp_path, stderr, 
     """Голый код возврата ничего не объясняет. Текст из stderr идёт вперёд, код в скобки,
     а при пустом stderr панель хотя бы говорит, куда смотреть."""
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         yield {"type": "system", "session_id": "11111111-2222-3333-4444-555555555555"}
         yield {"type": "_bot", "kind": "error", "rc": 1, "text": stderr}
 
@@ -599,7 +599,7 @@ async def test_local_command_answer_reaches_the_panel(client, monkeypatch, tmp_p
     не пишет — там остаются пометка клиента и имя команды. Поток его принести не может,
     поэтому текст едет через статус."""
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         yield {"type": "system", "session_id": "11111111-2222-3333-4444-555555555555"}
         yield {"type": "result", "result": "Current model: Opus 5", "total_cost_usd": 0,
                "usage": {"input_tokens": 0, "output_tokens": 0}}
@@ -619,7 +619,7 @@ async def test_normal_answer_does_not_ride_the_local_channel(client, monkeypatch
     """Иначе обычный ответ встал бы в панель дважды: его же текст лежит в `result`,
     а из транскрипта панель его уже вытянула."""
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         yield {"type": "system", "session_id": "11111111-2222-3333-4444-555555555555"}
         yield {"type": "result", "result": "готово", "total_cost_usd": 0.02,
                "usage": {"output_tokens": 20}}
@@ -738,7 +738,7 @@ async def test_login_code_without_a_started_flow_is_409(client):
 async def test_manual_stop_is_not_an_error(client, tmp_path, monkeypatch):
     """Стоп убивает claude с rc=143, и мусор из его stderr не должен выглядеть ошибкой."""
     async def fake(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-             tools=None, mode=None):
+             tools=None, mode=None, job=""):
         yield {"type": "system", "session_id": "11111111-2222-3333-4444-555555555555"}
         webui._stopping.add(scope)  # нажали стоп посреди прогона
         yield {"type": "_bot", "kind": "error", "rc": 143, "text": "⚠ claude.ai connectors"}

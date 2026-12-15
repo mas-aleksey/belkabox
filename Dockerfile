@@ -159,6 +159,9 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --no-editable --no-dev --frozen --reinstall-package belkabox \
  && cd / && rm -rf /src && mkdir /src
+# Task board CLI for scheduled jobs (`src/card.py`, stdlib only). Task containers run this
+# same image, so `card` is on their PATH too.
+COPY --chmod=755 src/card.py /usr/local/bin/card
 
 # UV_PROJECT_ENVIRONMENT has to be /usr/local for the two lines above and nothing else: the
 # bot's dependencies go into the system python, it has no venv of its own. Past that point

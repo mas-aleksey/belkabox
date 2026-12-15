@@ -2834,7 +2834,7 @@ $('tpaste').onclick = async () => {
 // Что сейчас в шторке. Браузер без своей вкладки недоступен — тогда терминал.
 const drawer = () => {
   const d = localStorage.getItem('drawer');
-  return d === 'cron' || (d === 'browser' && !$('dt-br').hidden) ? d : 'term';
+  return d === 'cron' || d === 'board' || (d === 'browser' && !$('dt-br').hidden) ? d : 'term';
 };
 term.style.setProperty('--th', (localStorage.getItem('termh') || Math.round(innerHeight * 0.4)) + 'px');
 
@@ -3054,16 +3054,85 @@ $('cedit').onclick = async () => {
 };
 $('creload').onclick = cronLoad;
 
+// Доска: карточки задач песочницы (`board.py`). Человеку можно всё: пропустить, снять,
+// продолжить, передать. Строка раскрывается кликом — текст и история. Опрос раз в 5 с,
+// пока вкладка на экране.
+let bdTimer = 0, bdCards = [], bdNames = [];
+const bdOpen = new Set();
+const BD_ACTS = {approve: 'пропустить', back: 'продолжить', done: 'сделано', drop: 'снять',
+  give: 'передать', note: 'заметка'};
+const bdShut = (c) => c.stage === 'done' || c.stage === 'drop';
+const bdActs = (c) => bdShut(c) ? ['note']
+  : [...(c.stage === 'new' ? ['approve'] : c.stage === 'wait' ? ['back', 'done'] : ['done']), 'drop', 'give', 'note'];
+const bdShow = (c, f) => f === 'all' || (f === 'me'
+  ? c.stage === 'new' || c.wait === 'я' || (c.owner === 'я' && !bdShut(c)) : !bdShut(c));
+const bdLink = (v) => /^https?:\/\//.test(v) ? `<a href="${esc(v)}" target=_blank rel=noopener>${esc(v)}</a>` : esc(v);
+const bdRow = (c) => {
+  const wait = c.stage === 'wait' ? ' → ' + (c.wait || 'условие') : '';
+  const more = !bdOpen.has(c.id) ? '' : `<tr class=bdmore><td colspan=6>
+    ${Object.entries(c.links).map(([k, v]) => `<div>${esc(k)}: ${bdLink(v)}</div>`).join('')}
+    ${c.body ? `<pre>${esc(c.body)}</pre>` : ''}
+    ${c.log.map((e) => `<div>${cronWhen(e.ts)} <b>${esc(e.who)}</b>: ${esc(e.what)}${e.note ? ' — ' + esc(e.note) : ''}</div>`).join('')}</td></tr>`;
+  return `<tr data-id=${c.id} class="${bdShut(c) ? 'off' : ''}"><td>#${c.id}</td><td>${esc(c.stage + wait)}</td>
+    <td class=bdtitle title="${esc(c.title)}">${esc(c.title)}</td><td>${esc(c.author)} → ${esc(c.owner)}</td>
+    <td>${cronWhen(c.updated)}</td>
+    <td>${bdActs(c).map((a) => `<button data-act=${a}>${BD_ACTS[a]}</button>`).join('')}</td></tr>${more}`;
+};
+function bdDraw() {
+  const cards = bdCards.filter((c) => bdShow(c, $('bdfilter').value));
+  $('bdsay').textContent = `${cards.length} из ${bdCards.length}`;
+  $('bdtable').innerHTML = cards.length ? '<tr><th></th><th>статус</th><th>карточка</th><th>от → кому</th>'
+    + '<th>когда</th><th></th></tr>' + cards.map(bdRow).join('') : '<tr><td>карточек нет</td></tr>';
+}
+async function bdLoad() {
+  try {
+    const r = await fetch('api/board');
+    if (!r.ok) throw new Error('ответ ' + r.status);
+    ({cards: bdCards, names: bdNames} = await r.json());
+  } catch (e) { $('bdsay').textContent = 'доску не получить: ' + e.message; return; }
+  bdDraw();
+}
+function bdSync() {
+  clearInterval(bdTimer); bdTimer = 0;
+  if (!document.body.classList.contains('term') || drawer() !== 'board' || document.hidden) return;
+  bdLoad();
+  bdTimer = setInterval(bdLoad, 5000);
+}
+$('bdtable').onclick = async (e) => {
+  const tr = e.target.closest('tr[data-id]'), b = e.target.closest('button');
+  if (!tr || e.target.closest('a')) return;
+  const id = +tr.dataset.id;
+  if (!b) { if (!bdOpen.delete(id)) bdOpen.add(id); bdDraw(); return; }
+  const op = {op: b.dataset.act, card: id};
+  if (op.op === 'give' && !(op.to = (prompt('кому: ' + bdNames.join(', ')) || '').trim())) return;
+  if (op.op === 'note' && !(op.text = prompt('заметка'))) return;
+  if (['back', 'done', 'drop'].includes(op.op) && (op.note = prompt(BD_ACTS[op.op] + ': заметка, можно пусто', '')) === null) return;
+  if (await ask('api/board', op, 'не вышло')) bdLoad();
+};
+$('bdnew').onclick = async () => {
+  const to = (prompt('кому: ' + bdNames.join(', ')) || '').trim();
+  const title = to && prompt('заголовок');
+  if (!title) return;
+  const text = prompt('текст, можно пусто', '') || '';
+  if (await ask('api/board', {op: 'add', to, title, text}, 'не вышло')) bdLoad();
+};
+$('bdfilter').onchange = bdDraw;
+$('bdreload').onclick = bdLoad;
+
 function brSync() {
   const d = drawer();
   document.body.classList.toggle('dbrowser', d === 'browser');
   document.body.classList.toggle('dcron', d === 'cron');
+  document.body.classList.toggle('dboard', d === 'board');
   $('bview').hidden = d !== 'browser';
   $('cview').hidden = d !== 'cron';
+  $('bdview').hidden = d !== 'board';
   $('dt-term').classList.toggle('on', d === 'term');
   $('dt-br').classList.toggle('on', d === 'browser');
   $('dt-cron').classList.toggle('on', d === 'cron');
+  $('dt-board').classList.toggle('on', d === 'board');
   cronSync();
+  bdSync();
   if (brOn()) brOpen();
   else brClose(`шторка скрыта: term=${document.body.classList.contains('term')} drawer=${drawer()} hidden=${document.hidden}`);
 }
@@ -3071,6 +3140,7 @@ const setDrawer = (d) => { localStorage.setItem('drawer', d); showTerm(true); };
 $('dt-term').onclick = () => setDrawer('term');
 $('dt-br').onclick = () => setDrawer('browser');
 $('dt-cron').onclick = () => setDrawer('cron');
+$('dt-board').onclick = () => setDrawer('board');
 brsel.onchange = () => { localStorage.setItem('brtab', brsel.value); brClose('смена вкладки в списке'); brSync(); };
 $('brback').onclick = () => brSend({t: 'back'});
 // Запасной путь к клавиатуре: поле, которое проба не узнала (чужой iframe, своё

@@ -67,6 +67,19 @@ There is no catch-up and no queue. A minute missed while the bot was down is ski
 is a run whose previous one is still going. The bundled `schedule` skill teaches Claude
 the format, so "run this every morning" in a chat works.
 
+## Task board
+
+Jobs hand work to each other and to the human through one board per sandbox. A job runs
+`card add reviewer "check the draft"` during its run; the bot applies it afterwards,
+wakes the receiver, and appends the new card to the receiver's next prompt. Questions
+(`card ask`), waiting on another card or on the human, and a shared queue that hands the
+next card to a free worker are built in.
+
+Rights live in the job's row: `"cards": {"to": ["reviewer"], "gate": true}`. `gate` holds
+the job's cards until the human says «да» — for jobs that read untrusted text. The human
+sees the board in the panel's «доска» tab and in a «доска» Telegram topic, where a reply
+to a card answers it. The format is in the `schedule` skill.
+
 ## One container per project
 
 Each instance gets its own Docker-in-Docker daemon, so the host's containers are

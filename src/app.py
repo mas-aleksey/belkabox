@@ -25,6 +25,7 @@ from aiogram.types import (
 )
 
 import account
+import board
 import cron
 import files
 import render
@@ -497,7 +498,94 @@ async def on_prompt(msg: Message) -> None:
         ok, detail = await runner.login_submit((msg.text or "").strip())
         await msg.answer(f"{'✅' if ok else '❌'} {detail}")
         return
+    if await on_board(msg):
+        return
     await handle(msg, (msg.text or "").strip())
+
+
+BOARD = "доска"  # топик карточек; ключ `topic:доска` не встретит задачу: их имена латиницей
+CARD_HELP = "Новая карточка — сообщением в топик доски: «кому: заголовок», с новой строки текст."
+
+
+def _card_text(c: dict) -> str:
+    text = f"🗂 {render.esc(board.line(c))}"
+    if c["body"] and c["stage"] not in board.CLOSED:
+        text += f"\n\n{render.esc(c['body'][:1500])}"
+    if last := board.history(c["id"], 1):
+        e = last[0]
+        text += f"\n\n<i>{render.esc(e['who'])}: {render.esc(e['what'])}" + \
+            (f" — {render.esc(e['note'][:1000])}" if e["note"] else "") + "</i>"
+    if c["stage"] == "wait" and c["wait"] == board.HUMAN:
+        text += "\n\nОтвет на это сообщение уйдёт задаче."
+    return text
+
+
+def _card_buttons(c: dict) -> InlineKeyboardMarkup | None:
+    if c["stage"] == "new":
+        acts = [("approve", "✅ пропустить"), ("drop", "✖️ отклонить")]
+    elif c["stage"] == "wait" and c["wait"] == board.HUMAN:
+        acts = [("back", "▶️ продолжить")]
+    elif c["owner"] == board.HUMAN and c["stage"] not in board.CLOSED:
+        acts = [("done", "✅ сделано"), ("drop", "✖️ снять")]
+    else:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=t, callback_data=f"card:{c['id']}:{a}") for a, t in acts]])
+
+
+async def tell_card(bot: Bot, c: dict) -> None:
+    """Карточка, где нужен человек (`board.NOTIFY`): в топик доски, без группы — в личку.
+    Ответ на это сообщение ляжет в карточку — для этого запоминаем, чьё оно."""
+    group = os.environ.get("TG_NOTIFY_CHAT", "").strip()
+    if group:
+        sent = await _post(bot, group, BOARD, _card_text(c), _card_buttons(c))
+    elif ALLOWED_IDS:
+        sent = await _say(bot, ALLOWED_IDS[0], None, _card_text(c), _card_buttons(c))
+    else:
+        return
+    store.put(f"board:msg:{sent.chat.id}:{sent.message_id}", str(c["id"]))
+
+
+@dp.callback_query(F.data.startswith("card:"))
+async def cb_card(cb: CallbackQuery) -> None:
+    _, cid, act = cb.data.split(":", 2)
+    try:
+        cron.poke(board.act({"op": act, "card": int(cid)}, cron.names()))
+    except ValueError as err:
+        await cb.answer(str(err)[:200], show_alert=True)
+        return
+    c = board.get(int(cid))
+    await cb.answer(f"#{cid} {c['stage']}")
+    with contextlib.suppress(TelegramBadRequest):
+        await cb.message.edit_text(_card_text(c), parse_mode="HTML", reply_markup=_card_buttons(c),
+                                   disable_web_page_preview=True)
+
+
+async def on_board(msg: Message) -> bool:
+    """Ответ на сообщение карточки — заметка к ней, а если она ждёт человека — ответ и
+    «продолжить». Сообщение в топике доски — новая карточка. False — это не доске."""
+    text = (msg.text or "").strip()
+    reply = msg.reply_to_message
+    cid = reply and store.get(f"board:msg:{msg.chat.id}:{reply.message_id}")
+    if cid and (c := board.get(int(cid))):
+        waits = c["stage"] == "wait" and c["wait"] == board.HUMAN
+        op = ({"op": "back", "card": c["id"], "note": text} if waits
+              else {"op": "note", "card": c["id"], "text": text})
+    elif msg.is_topic_message and str(msg.message_thread_id) == store.get(f"topic:{BOARD}"):
+        to, _, rest = text.partition(":")
+        title, _, body = rest.strip().partition("\n")
+        op = {"op": "add", "to": to.strip(), "title": title.strip(), "text": body.strip()}
+    else:
+        return False
+    try:
+        cron.poke(board.act(op, cron.names()))
+    except ValueError as err:
+        await msg.reply(f"не вышло: {err}" + ("" if cid else f"\n{CARD_HELP}"))
+        return True
+    if op["op"] == "add":
+        c = board.get(board.db().execute("SELECT MAX(id) FROM cards").fetchone()[0])
+    await msg.reply(render.esc(board.line(c)), parse_mode="HTML")
+    return True
 
 
 async def _save(msg: Message) -> Path | None:
@@ -621,32 +709,39 @@ async def notify(bot: Bot, name: str, text: str, project: str, sid: str | None) 
         for body in bodies if ALLOWED_IDS else ():
             await _say(bot, ALLOWED_IDS[0], None, body)
         return
-    thread = store.get(f"topic:{name}")
-    try:
-        if not thread:
-            raise LookupError
-        await _say(bot, group, int(thread), bodies[0])
-    except (LookupError, TelegramBadRequest):
-        # Топика ещё нет или его удалили в клиенте — заводим заново.
-        thread = str((await bot.create_forum_topic(group, name)).message_thread_id)
-        store.put(f"topic:{name}", thread)
-        await _say(bot, group, int(thread), bodies[0])
+    await _post(bot, group, name, bodies[0])
+    thread = int(store.get(f"topic:{name}"))
     for body in bodies[1:]:
-        await _say(bot, group, int(thread), body)
+        await _say(bot, group, thread, body)
     store.put(f"{thread}:cwd", project)
     if sid:
         store.save_session(thread, project, sid)
 
 
-async def _say(bot: Bot, chat: int | str, thread: int | None, body: str) -> None:
+async def _post(bot: Bot, group: str, name: str, body: str,
+                markup: InlineKeyboardMarkup | None = None) -> Message:
+    """Сообщение в топик `name` группы. Топика ещё нет или его удалили в клиенте — заводим заново."""
+    thread = store.get(f"topic:{name}")
     try:
-        await bot.send_message(chat, body, message_thread_id=thread, parse_mode="HTML",
-                               disable_web_page_preview=True)
+        if not thread:
+            raise LookupError
+        return await _say(bot, group, int(thread), body, markup)
+    except (LookupError, TelegramBadRequest):
+        thread = str((await bot.create_forum_topic(group, name)).message_thread_id)
+        store.put(f"topic:{name}", thread)
+        return await _say(bot, group, int(thread), body, markup)
+
+
+async def _say(bot: Bot, chat: int | str, thread: int | None, body: str,
+               markup: InlineKeyboardMarkup | None = None) -> Message:
+    try:
+        return await bot.send_message(chat, body, message_thread_id=thread, parse_mode="HTML",
+                                      disable_web_page_preview=True, reply_markup=markup)
     except TelegramBadRequest as err:
         if "thread" in str(err).lower():
             raise
-        await bot.send_message(chat, render.plain(body), message_thread_id=thread,
-                               disable_web_page_preview=True)
+        return await bot.send_message(chat, render.plain(body), message_thread_id=thread,
+                                      disable_web_page_preview=True, reply_markup=markup)
 
 
 async def _run(msg: Message, prompt: str, sc: str, live: Message | None) -> None:
@@ -774,6 +869,7 @@ async def main() -> None:
     await bot.set_my_commands(cmds, scope=BotCommandScopeAllGroupChats())
     await mark_orphan(bot)
     cron.NOTIFY = lambda *args: notify(bot, *args)
+    board.NOTIFY = lambda c: tell_card(bot, c)
     if WEB_PORT:
         await webui.start(WEB_PORT)
     # Расписание — в процессе бота: запускает той же дорогой, что панель, и без бота ему

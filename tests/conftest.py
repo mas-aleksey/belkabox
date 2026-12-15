@@ -46,3 +46,11 @@ def _no_tasks(monkeypatch):
     monkeypatch.setattr(sessions, "TASKS_DIR", "")
     for k in [k for k in os.environ if k.startswith("TASKS_")]:
         monkeypatch.delenv(k)
+
+
+@pytest.fixture(autouse=True)
+def _tmp_board(tmp_path_factory, monkeypatch):
+    """Папки доски задач в боте — `/data/board`; тесты пишут во временную. Не в `tmp_path`:
+    там корень проектов, и папка доски стала бы проектом по умолчанию."""
+    import board
+    monkeypatch.setattr(board, "DATA", tmp_path_factory.mktemp("data") / "board")

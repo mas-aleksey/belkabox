@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import account
+import board
 import sessions
 import store
 from render import strip_ansi
@@ -149,6 +150,8 @@ def box(cwd: str, mode: str, entry: str, job: str = "") -> tuple[list[str], str]
             "-w", cwd,
             # root в контейнере: без этого claude отвергает bypassPermissions.
             "-e", "IS_SANDBOX=1"]
+    if job:  # `card` в контейнере пишет на доску сюда
+        argv += ["-e", f"CARD_DIR={board.home(job, cwd)}"]
     for key in task_env():
         argv += ["-e", key]
     if os.path.isfile(f"{cwd}/.env"):
@@ -174,6 +177,13 @@ async def _rm(name: str) -> None:
     await proc.wait()
 
 
+def _env(boxed: str | None, job: str, cwd: str) -> dict | None:
+    """Окружение процесса: в контейнер задачи — её ключи, в боте — папка доски задачи."""
+    if boxed:
+        return {**os.environ, **task_env()}
+    return {**os.environ, "CARD_DIR": str(board.home(job, cwd))} if job else None
+
+
 async def check(cmd: str, cwd: str, timeout: float = 300, job: str = "") -> tuple[int, str]:
     """`check` строки расписания → (код, stdout; при ошибке — stderr). У задачи — в её
     контейнере, с её ключами и `state/`, иначе `sh -c` в каталоге проекта."""
@@ -184,7 +194,7 @@ async def check(cmd: str, cwd: str, timeout: float = 300, job: str = "") -> tupl
         argv = [*head, "-c", cmd]
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE, env={**os.environ, **task_env()} if name else None)
+        stderr=asyncio.subprocess.PIPE, env=_env(name, job, cwd))
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
@@ -494,6 +504,7 @@ async def run(
     effort: str | None = None,
     tools: list[str] | None = None,
     mode: str | None = None,
+    job: str = "",
 ) -> AsyncIterator[dict]:
     """Событие за событием из `--output-format stream-json`.
 
@@ -505,7 +516,7 @@ async def run(
     if sessions.task_of(cwd):
         # Правила задачи — из её папки, а не общий `SETTINGS`: стиль ответа ей не нужен.
         mode = mode or "dontAsk"
-        head, name = box(cwd, mode, "claude")
+        head, name = box(cwd, mode, "claude", job)
         head += ["--permission-mode", "dontAsk" if mode == EDIT else mode,
                  "--settings", f"{cwd}/.claude/settings.json"]
         if mode == EDIT:
@@ -545,7 +556,7 @@ async def run(
         # Одно событие = одна строка, а в ней бывает целый файл. Дефолтные 64 KiB
         # роняют readline на `Separator is found, but chunk is longer than limit`.
         limit=16 * 1024 * 1024,
-        env={**os.environ, **task_env()} if name else None,
+        env=_env(name, job, cwd),
     )
     _runs[scope] = (proc, time.monotonic(), session_id)
     # Подсказка прошлого хода больше не про то, что сейчас происходит. У новой сессии

@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 os.environ.setdefault("TG_BOT_TOKEN", "x")  # app читает env на импорте
 
+import board
 import cron
 import runner
 import sessions
@@ -160,8 +161,9 @@ def test_toggle(schedule):
 
 
 def fake_launch(calls, gate):
-    def launch(pane, prompt, project, session_id, model, effort, tools, mode=None):
-        calls.append({"pane": pane, "prompt": prompt, "project": project, "tools": tools})
+    def launch(pane, prompt, project, session_id, model, effort, tools, mode=None, job=""):
+        calls.append({"pane": pane, "prompt": prompt, "project": project, "tools": tools,
+                      "job": job})
         got = asyncio.get_running_loop().create_future()
         got.set_result("sid-1")
 
@@ -188,7 +190,7 @@ async def test_start_once_and_history(schedule, tmp_path):
     rec = cron.last("a")
     assert rec["end"] >= rec["at"] and rec["error"] == ""
     assert calls == [{"pane": "cron-a", "prompt": "hi", "project": str(tmp_path / "proj"),
-                      "tools": []}]
+                      "tools": [], "job": "a"}]
     assert cron.start(job, launch) == ""  # прошлый закончился — снова можно
     await asyncio.gather(*cron._tasks)
 
@@ -213,7 +215,7 @@ async def test_unknown_project_is_recorded(schedule):
 
 async def test_api(schedule, monkeypatch):
     async def fake_run(prompt, cwd, session_id=None, model=None, scope="0", effort=None,
-                       tools=None, mode=None):
+                       tools=None, mode=None, job=""):
         assert scope == "web:cron-a" and tools == [] and session_id is None
         yield {"type": "system", "subtype": "init",
                "session_id": "11111111-2222-3333-4444-555555555555"}
@@ -426,3 +428,37 @@ async def test_hook(schedule, monkeypatch):
         assert (await c.post("/hook/a", headers={"Authorization": "Bearer "})).status == 401
     finally:
         await c.close()
+
+
+async def test_cards_rights_news_and_ingest(schedule):
+    """`cards` проверяется при загрузке, очередь не может зваться как задача. Карточка для
+    задачи едет в её промпт, а записанное ею во время запуска бот применяет после него."""
+    write(schedule, [{"name": "a", "cron": "* * * * *", "prompt": "hi",
+                      "cards": {"to": ["b"], "pool": "q"}},
+                     {"name": "b", "cron": "* * * * *", "prompt": "hi", "cards": {"pool": "a"}},
+                     {"name": "c", "cron": "* * * * *", "prompt": "hi", "cards": {"to": "b"}}])
+    assert cron.find("a").cards == {"to": ["b"], "pool": "q"} and not cron.find("a").error
+    assert "pool" in cron.find("b").error and cron.find("c").error.startswith("cards")
+    assert cron.names() == ["a", "q", board.HUMAN]
+    with pytest.raises(board.Refused):  # опечатка в имени из панели
+        board.act({"op": "add", "to": "zz", "title": "t"}, cron.names())
+    board.act({"op": "add", "to": "a", "title": "сделай", "text": "подробно"}, cron.names())
+    with pytest.raises(board.Refused, match="zz"):
+        board.act({"op": "give", "card": 1, "to": "zz"}, cron.names())
+    calls = []
+
+    def launch(pane, prompt, project, *args, job="", **kw):
+        calls.append(prompt)
+        out = board.home(job, project) / "out"
+        (out / "1.json").write_text(json.dumps({"op": "add", "to": "b", "title": "дальше"}))
+        got = asyncio.get_running_loop().create_future()
+        got.set_result("sid-1")
+
+        async def run():
+            return ""
+        return asyncio.create_task(run()), got, 0
+
+    assert cron.start(cron.find("a"), launch) == ""
+    await asyncio.gather(*cron._tasks)
+    assert "## Доска" in calls[0] and "подробно" in calls[0]
+    assert [(c["author"], c["owner"]) for c in board.listing()][-1] == ("a", "b")

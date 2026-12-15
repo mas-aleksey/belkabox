@@ -36,6 +36,7 @@ A JSON list. Only `name`, `prompt` and `cron` or `hook` are required.
 | `check` | Shell command run before the job. Empty output — the job is skipped without the model. Output is appended to the prompt. Non-zero exit — an error in history. A failed run keeps the output and hands it to the next run, up to 3 runs, then sends it in the notification as is |
 | `notify` | `true` — the last message of the conversation goes to Telegram with a panel link: to the job's topic in the `TG_NOTIFY_CHAT` group, where any message continues the conversation, or else to the first id of `TG_ALLOWED_USER_ID`. A last message of `-` stays silent |
 | `hook` | Wake the job by a signal `POST /hook/<name>` with `Authorization: Bearer $HOOK_TOKEN`: `true` — any hour, `"8-21"` — only these hours, other signals are dropped. Without `cron` the job runs on signals only. The signal carries no data: `check` finds what is new. Signals within 20 s and during a run merge into one run |
+| `cards` | Rights on the sandbox task board: `{"to": [...], "gate": true, "pool": "<name>"}`. See «Task board» |
 
 Time is the container's local time (`TZ`). If both day-of-month and weekday are set, either
 one matches, as in cron.
@@ -49,6 +50,54 @@ one matches, as in cron.
 - No catch-up: a minute missed while the bot was down is skipped. A job still running when
   its next minute comes is skipped too, not queued.
 - The result lives in the session only. Nothing is sent anywhere unless the prompt does it.
+
+## Task board
+
+One board per sandbox: cards that jobs and the human give each other. A job uses the
+`card` command during its run and in `check`. The human uses the «доска» tab in the panel
+and the «доска» topic in Telegram.
+
+Rights are the `cards` field of the job's row:
+
+- `to` — whom the job may give cards to: job names, pool names, `я` (the human). No field —
+  nobody. Any job still works the cards given to it.
+- `gate: true` — the job's cards wait for the human's «да» (status `new`). Set it on a job
+  that reads untrusted text and hands work on.
+- `pool` — the job is a member of a shared queue. A card given to the pool goes to the
+  first free member, never to two. A pool name must not match a job name.
+
+Statuses: `new` waits for «да», `todo` is queued, `doing` or a status of your own
+(`review`, lowercase Latin) is in work, `wait` waits for another card, the human or the
+job's own condition, `done` and `drop` are closed.
+
+```
+card [list]                    my cards, and my pool's queue
+card show #12                  a card with its text and history
+card add WHOM "title" [text|-] [--key K] [--after #12|K]
+card ask WHOM #12 "question"   a question as a card; #12 waits for its answer
+card wait #12 "why" [--on #13|я]   no --on: the job's own condition
+card back #12 [note]           stop waiting, carry on
+card move #12 STATUS
+card note #12 text
+card link #12 k=v ...
+card done #12 [result]
+card drop #12 [why]
+```
+
+- The bot applies the actions after `check` and after the run. A new card has no number
+  until then: tie two new cards together with `--key` and `--after`.
+- What changed on the board for the job is appended to its prompt, like `check` output:
+  a card for it, an answer to its question, the result of a card it gave. A job with
+  `check` runs when either has something.
+- The owner moves and closes a card. The author may drop it until it is taken. The human
+  may do anything.
+- `wait` without `--on` is lifted by the job itself: its `check` runs `card back` once the
+  condition holds.
+- After 5 hand-offs in a row without the human, a card goes to `new`.
+- A job with `hook` is woken when a card arrives. Without it, the card waits for the next
+  scheduled run.
+- Jobs of one task folder share `state/` and can act for each other. A job in the bot
+  can act for any job in the bot.
 
 ## Task folders
 

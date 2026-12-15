@@ -29,9 +29,14 @@
      когда он есть (`/api/browser/tabs` ответил). -->
 <div id=term>
   <div id=drawtabs>
-    <button id=dt-term class=on>терминал</button><button id=dt-cron>расписание</button><button id=dt-br hidden>браузер</button>
+    <button id=dt-term class=on>терминал</button><button id=dt-cron>расписание</button><button id=dt-board>доска</button><button id=dt-br hidden>браузер</button>
     <span id=cbar><span id=csay></span>
       <button id=cedit title="открыть файл расписания в редакторе">править</button><button id=creload title="обновить">↻</button>
+    </span>
+    <span id=bdbar><span id=bdsay></span>
+      <select id=bdfilter title="какие карточки"><option value=open>открытые</option>
+        <option value=me>нужен я</option><option value=all>все за 3 дня</option></select>
+      <button id=bdnew title="новая карточка">+</button><button id=bdreload title="обновить">↻</button>
     </span>
     <span id=brbar>
       <button id=brback title="назад">←</button><button id=brreload title="обновить">↻</button>
@@ -44,6 +49,7 @@
   <div id=bview hidden><canvas id=brcanvas></canvas>
     <textarea id=brinput aria-label="ввод в браузер" autocomplete=off autocapitalize=off spellcheck=false></textarea>
     <div id=brsay></div></div>
+  <div id=bdview hidden><table id=bdtable></table></div>
   <div id=cview hidden><div id=cerr hidden></div><table id=ctable></table><pre id=chint hidden></pre></div>
 </div>
 <div id=dead hidden>бот не отвечает или кончилась сессия входа

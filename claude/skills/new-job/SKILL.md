@@ -26,6 +26,10 @@ Answer before writing anything:
 - **Where does the data come from?** An API, IMAP, CalDAV, a CLI already set up here.
   Credentials go into the folder's `.env`, the narrowest key the service gives: never a
   secret in the script, the prompt or the schedule.
+- **Does it hand work on?** Another job or the human finishes what this one starts: a
+  draft to a reviewer, a found problem to a fixer. That is a card, not a message — see
+  «Task board» in `schedule`. The row gets `cards.to`, and `gate: true` if the job reads
+  untrusted text. The prompt says when to `card add` and to whom.
 - **Can the container reach it?** The task runs in the network of the sandbox's docker
   daemon, without the sandbox VPN. A source only reachable over the VPN means a plain row
   in the bot, and then it must not read untrusted text.
@@ -116,6 +120,8 @@ job prepares it, the human does it.
 
 - `project` is `tasks/<name>`: that is what puts the run into a container. No `mode`:
   `dontAsk` is the default for a task folder.
+- Hands work on: add `"cards": {"to": ["<job>"], "gate": true}`. Cards it receives need
+  no field.
 - Model: `haiku` for filtering and reminders, `sonnet` for drafts and summaries, `opus`
   only where judgement matters and runs are rare (a review on each new commit).
 - Cron: working hours and weekdays unless the user asked otherwise. A check is cheap, so

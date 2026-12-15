@@ -26,6 +26,9 @@
 сигналами. Сигнал без данных: что нового, задача узнаёт сама, в `check`. Сигналы склеиваются:
 первый ставит запуск через `HOOK_DELAY`, следующие до него ничего не добавляют, сигнал во время
 запуска даёт один повтор после него. Ключ повтора (`Idempotency-Key`) поэтому не нужен.
+`cards` — права задачи на доске (`board`): `{"to": [...], "gate": true, "pool": "имя"}`.
+Действия задачи на доске бот применяет до и после `check` и после запуска, новое на доске
+едет в промпт вместе с выводом `check`.
 
 Запуск идёт той же дорогой, что промпт из панели (`webui.launch`), в скоуп
 `web:cron-<name>`: прогон виден в `/api/status`, останавливается тем же «стоп», сессия
@@ -50,6 +53,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import board
 import runner
 import sessions
 import store
@@ -62,7 +66,7 @@ PANE = "cron-"
 NAME_RE = re.compile(r"[0-9a-zA-Z-]{1,40}\Z")
 FIELDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 KEYS = {"name", "cron", "prompt", "project", "model", "effort", "tools", "enabled",
-        "mode", "check", "notify", "hook"}
+        "mode", "check", "notify", "hook", "cards"}
 # Дальше этого `next_run` не ищет: `0 0 30 2 *` не наступит никогда, и без предела
 # поиск крутился бы бесконечно.
 HORIZON = timedelta(days=5 * 366)
@@ -159,6 +163,7 @@ class Job:
     check: str | None = None
     notify: bool = False
     hook: frozenset | None = None  # часы, когда сигнал будит задачу; None — сигналом не будится
+    cards: dict = dataclasses.field(default_factory=dict)  # права на доске, `board.apply`
     spec: Spec | None = None
     error: str = ""
 
@@ -216,9 +221,23 @@ def _job(item: object, i: int, seen: set[str]) -> Job:
         job.notify = item.get("notify", False)
         if not isinstance(job.notify, bool):
             raise ValueError("notify — true или false")
+        job.cards = _cards_of(item.get("cards", {}))
     except ValueError as err:
         job.error = str(err)
     return job
+
+
+def _cards_of(cards: object) -> dict:
+    to = cards.get("to", []) if isinstance(cards, dict) else None
+    pool = cards.get("pool") if isinstance(cards, dict) else None
+    if (not isinstance(cards, dict) or set(cards) - {"to", "gate", "pool"}
+            or not isinstance(to, list)
+            or not all(t == board.HUMAN or (isinstance(t, str) and NAME_RE.match(t)) for t in to)
+            or not isinstance(cards.get("gate", False), bool)
+            or (pool is not None and not (isinstance(pool, str) and NAME_RE.match(pool)))):
+        raise ValueError(f"cards — {{\"to\": [задачи, очереди, «{board.HUMAN}»], "
+                         f"\"gate\": true|false, \"pool\": \"имя очереди\"}}")
+    return cards
 
 
 # Разобранный файл и его отпечаток. Читают и цикл (event loop), и вкладка (через
@@ -255,6 +274,9 @@ def load() -> tuple[list[Job], str | None]:
             return _cache["jobs"], error
         seen: set[str] = set()
         jobs = [_job(item, i, seen) for i, item in enumerate(raw, 1)]
+        for j in jobs:  # очередь с именем задачи: карточки «ей» ушли бы не туда
+            if not j.error and j.cards.get("pool") in seen:
+                j.error = "cards.pool совпадает с именем задачи"
         _cache.update(stamp=stamp, jobs=jobs, error=None)
         log.info("расписание: %d задач", len(jobs))
         return jobs, None
@@ -350,29 +372,49 @@ def start(job: Job, launch) -> str:
     return ""
 
 
+async def _cards(job: Job, project: str, news: bool = False) -> str:
+    """Действия задачи на доске — применить, получателей — разбудить, снимок для `card` —
+    обновить. С `news` ещё и новое на доске для неё: текст к промпту."""
+    text = ""
+    try:
+        wake, human = board.ingest(job.name, project, job.cards)
+        if news:
+            text = board.news(job.name, job.cards)
+        board.snapshot(job.name, project, job.cards)
+        poke(wake - {job.name})
+        await board.tell(human)
+    except Exception:
+        log.exception("доска: %s", job.name)
+    return text
+
+
 async def _fire(job: Job, project: str, launch) -> None:
     rec: dict = {"at": time.time(), "project": project}
     held = None
     try:
         prompt = job.prompt
+        out = ""
         if job.check:
+            await _cards(job, project)  # хвосты прошлого запуска — до того, как check их увидит
             rc, out = await runner.check(job.check, project, job=job.name)
             if rc:
                 raise RuntimeError(f"check, код {rc}: {out[-2000:]}")
-            kept = json.loads(store.get(_held_key(job.name)) or "null") or {"text": "", "tries": 0}
-            out = "\n\n".join(t for t in (kept["text"], out) if t)
-            # Пустая проверка не трогает историю: раз в 15 минут она затёрла бы последний
-            # настоящий запуск.
-            if not out:
-                log.info("расписание: %s — check пуст, без запуска", job.name)
-                return
+        news = await _cards(job, project, news=True)
+        kept = json.loads(store.get(_held_key(job.name)) or "null") or {"text": "", "tries": 0}
+        out = "\n\n".join(t for t in (kept["text"], out, news) if t)
+        # Пустая проверка не трогает историю: раз в 15 минут она затёрла бы последний
+        # настоящий запуск.
+        if job.check and not out:
+            log.info("расписание: %s — check пуст, без запуска", job.name)
+            return
+        if out:
             # До запуска, а не после ошибки: рестарт бота посреди прогона ошибки не даст.
             held = {"text": out, "tries": kept["tries"] + 1}
             store.put(_held_key(job.name), json.dumps(held, ensure_ascii=False))
             prompt += "\n\n" + out
         _record(job.name, rec)
         task, got, _ = launch(PANE + job.name, prompt, project, None,
-                              job.model, job.effort, job.tools, mode=job.mode)
+                              job.model, job.effort, job.tools, mode=job.mode, job=job.name)
         # Сессию пишем, как только она известна: вкладка даёт ссылку и на идущий прогон.
         if sid := await asyncio.shield(got):
             rec["session"] = sid
@@ -385,6 +427,7 @@ async def _fire(job: Job, project: str, launch) -> None:
         if "error" in rec:
             rec["end"] = time.time()
             _record(job.name, rec)
+        await _cards(job, project)
         _running.discard(job.name)
         if job.name in _again:
             _again.discard(job.name)
@@ -418,6 +461,7 @@ async def _notify(name: str, rec: dict, project: str, note: str = "") -> None:
 # Склейка сигналов: первый ставит запуск через `HOOK_DELAY` — письма приходят пачкой, и пять
 # писем подряд дают один запуск. Задержка же и потолок: следующие сигналы её не двигают.
 HOOK_DELAY = 20.0
+_launch = None  # чем запускать задачу, которую будит доска; ставит `loop`
 _waiting: set[str] = set()  # запуск по сигналу назначен, но ещё не начат
 _again: set[str] = set()    # сигнал пришёл во время запуска — после него ещё один
 
@@ -443,6 +487,23 @@ def _woken(name: str, launch) -> None:
         log.info("сигнал: %s — %s", name, why or "запущена")
 
 
+def names() -> list[str]:
+    """Кому можно поставить карточку: задачи, очереди и человек."""
+    jobs = [j for j in load()[0] if not j.error]
+    return [*sorted({j.name for j in jobs} | {j.cards["pool"] for j in jobs if j.cards.get("pool")}),
+            board.HUMAN]
+
+
+def poke(names: set[str]) -> None:
+    """Будить задачи с `hook` — по имени или по очереди, где они участники. Без `hook`
+    задача увидит карточку в свой запуск по расписанию."""
+    if not names or _launch is None:
+        return
+    for j in load()[0]:
+        if (j.name in names or j.cards.get("pool") in names) and j.hook and j.enabled and not j.error:
+            log.info("доска: %s — %s", j.name, wake(j, _launch))
+
+
 def tick(now: datetime, launch) -> None:
     for job in load()[0]:
         if job.enabled and not job.error and job.spec and matches(job.spec, now):
@@ -453,6 +514,8 @@ def tick(now: datetime, launch) -> None:
 async def loop(launch) -> None:
     """Раз в минуту, в начале минуты. Пропущенные минуты (бот лежал, цикл стоял) не
     догоняются: проверяется только текущая. Весной поэтому пропадает час перевода."""
+    global _launch
+    _launch = launch
     done = datetime.fromtimestamp(time.time() // 60 * 60)
     while True:
         await asyncio.sleep(60 - time.time() % 60 + 0.2)

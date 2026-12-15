@@ -46,7 +46,7 @@ body:not(.term) #term { display:none }
 #tpaste { position:absolute; right:8px; bottom:8px; z-index:1; padding:2px 8px;
   font-size:12px; opacity:.6 }
 #tpaste:hover { opacity:1 }
-body.dbrowser #tpaste, body.dcron #tpaste { display:none }
+body.dbrowser #tpaste, body.dcron #tpaste, body.dboard #tpaste { display:none }
 /* Вкладки шторки. Высота одна на обе: переключение её не трогает, двигает только полоска. */
 #drawtabs { flex:none; display:flex; gap:4px; align-items:center; padding:2px 4px;
   border-bottom:1px solid #8884; font-size:12px }
@@ -56,19 +56,24 @@ body.dbrowser #tpaste, body.dcron #tpaste { display:none }
 body.dbrowser #brbar { display:flex }
 #brbar input { flex:1; min-width:0; font-size:12px }
 #brbar select { max-width:30%; font-size:12px }
-body.dbrowser #term iframe, body.dcron #term iframe { display:none }
+body.dbrowser #term iframe, body.dcron #term iframe, body.dboard #term iframe { display:none }
 /* Расписание: таблица задач, ошибка файла красной строкой, подсказка формата. */
-#cbar { display:none; flex:1; gap:4px; align-items:center; justify-content:flex-end; min-width:0 }
-body.dcron #cbar { display:flex }
-#csay { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; opacity:.6 }
-#cview { flex:1; min-height:0; overflow:auto; padding:4px 8px; font-size:13px }
-#cview[hidden], #cerr[hidden], #chint[hidden] { display:none }
+#cbar, #bdbar { display:none; flex:1; gap:4px; align-items:center; justify-content:flex-end; min-width:0 }
+body.dcron #cbar, body.dboard #bdbar { display:flex }
+#csay, #bdsay { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; opacity:.6 }
+#cview, #bdview { flex:1; min-height:0; overflow:auto; padding:4px 8px; font-size:13px }
+#cview[hidden], #bdview[hidden], #cerr[hidden], #chint[hidden] { display:none }
 #cerr { color:#fff; background:#c33; padding:4px 8px; border-radius:4px; margin-bottom:4px }
-#ctable { border-collapse:collapse }
+#ctable, #bdtable { border-collapse:collapse }
 #ctable button:disabled { opacity:.3 }
-#ctable th { text-align:left; font-weight:600; opacity:.6 }
-#ctable td, #ctable th { padding:2px 6px; border-bottom:1px solid #8883; white-space:nowrap }
-#ctable tr.off td:not(:first-child) { opacity:.5 }
+#ctable th, #bdtable th { text-align:left; font-weight:600; opacity:.6 }
+#ctable td, #ctable th, #bdtable td, #bdtable th { padding:2px 6px; border-bottom:1px solid #8883; white-space:nowrap }
+#ctable tr.off td:not(:first-child), #bdtable tr.off td { opacity:.5 }
+#bdtable tr[data-id] { cursor:pointer }
+#bdtable .bdtitle { max-width:50ch; overflow:hidden; text-overflow:ellipsis }
+#bdtable button { margin-right:2px }
+#bdtable .bdmore td { white-space:normal; opacity:.85 }
+#bdtable .bdmore pre { white-space:pre-wrap; margin:4px 0 }
 #ctable .clast { max-width:40ch; overflow:hidden; text-overflow:ellipsis }
 #ctable .cbad { color:#c33; white-space:normal }
 #chint { white-space:pre-wrap; opacity:.7; margin:4px 0 }
