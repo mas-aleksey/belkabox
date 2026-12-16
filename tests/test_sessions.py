@@ -129,20 +129,3 @@ def test_root_only_lists_projects_dir_itself(tmp_path, monkeypatch):
     monkeypatch.setenv("ROOT_ONLY", "1")
     assert sessions.projects() == [tmp_path]
 
-
-def test_purge_jobs_only_marked_and_old(transcripts, monkeypatch):
-    # Сессии задач старше порога уходят, разговор человека той же давности остаётся.
-    import asyncio
-    d = transcripts / "-projects-jobs"
-    for sid in ("job-old", "job-new", "human-old"):
-        write(d, sid, {"type": "last-prompt", "lastPrompt": sid})
-    old = os.path.getmtime(d / "job-new.jsonl") - 2 * 86400
-    for sid in ("job-old", "human-old"):
-        os.utime(d / f"{sid}.jsonl", (old, old))
-    store.mark_job_session("job-old")
-    store.mark_job_session("job-new")
-    monkeypatch.setattr(sessions, "JOB_SESSIONS_DAYS", "1")
-    killed = asyncio.run(sessions.purge_jobs())
-    assert killed["sessions"] == 1
-    assert sorted(p.stem for p in d.glob("*.jsonl")) == ["human-old", "job-new"]
-    assert store.job_sessions() >= {"job-new"} and "job-old" not in store.job_sessions()

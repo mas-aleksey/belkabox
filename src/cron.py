@@ -441,7 +441,6 @@ async def _fire(job: Job, project: str, launch) -> None:
                               deny=job.deny)
         # Сессию пишем, как только она известна: вкладка даёт ссылку и на идущий прогон.
         if sid := await asyncio.shield(got):
-            store.mark_job_session(sid)
             rec["session"] = sid
             _record(job.name, rec)
         rec["error"] = await task
@@ -531,9 +530,9 @@ def _transcript(project: str, sid: str) -> Path:
 
 async def _item(job: Job, project: str, launch, key: str, text: str, tries: int, slot: int) -> None:
     """Прогон одного ключа: продолжает его сессию, а её нет — начинает новую с промптом задачи.
-    Сессию ключа автоочистка снесла — тоже новая.
-    ponytail: карта ключ → сессия чистится только от снесённых сессий, ключей в ней столько,
-    сколько их было за срок `JOB_SESSIONS_DAYS`."""
+    Сессии ключа нет на диске — тоже новая.
+    ponytail: карта ключ → сессия чистится только от исчезнувших сессий, ключей в ней
+    столько, сколько их было всего."""
     name = f"{job.name}-{key}"
     rec: dict = {"at": time.time(), "project": project, "key": key}
     smap = f"cron:{job.name}:s"
@@ -547,7 +546,6 @@ async def _item(job: Job, project: str, launch, key: str, text: str, tries: int,
                               job.model, job.effort, job.tools, mode=job.mode, job=job.name,
                               deny=job.deny)
         if sid := await asyncio.shield(got):
-            store.mark_job_session(sid)
             rec["session"] = sid
             _record(job.name, rec)
             sids = {k: s for k, s in _load(smap).items() if _transcript(project, s).exists()}
@@ -669,18 +667,6 @@ async def loop(launch) -> None:
             tick(now, launch)
         except Exception:
             log.exception("расписание: тик упал")
-        if now.minute == 0:
-            task = asyncio.create_task(_purge_jobs())
-            _tasks.add(task)
-            task.add_done_callback(_tasks.discard)
-
-
-async def _purge_jobs() -> None:
-    try:
-        if killed := await sessions.purge_jobs():
-            log.info("автоочистка сессий задач: %s", killed)
-    except Exception:
-        log.exception("автоочистка сессий задач упала")
 
 
 def listing() -> dict:
